@@ -1,0 +1,127 @@
+# Analog TV signal simulator: design
+
+Status: approved 2026-12-24. All project text (UI, docs, comments, commits) is in English.
+Items marked **(builder's call)** were not specified by the owner and can change.
+
+## 1. Intent
+
+A web app that converts a source video into a real PAL or NTSC signal, lets the user damage it, and decodes it again. Two equal purposes:
+
+- **Aesthetics:** a faithful analog look (and later sound) that comes from the signal, not from a filter.
+- **Learning:** try individual influences and watch what they do to the signal.
+
+## 2. Goals and limits
+
+**Goals**
+
+- Runs in the browser on iPhone 15 Pro (iOS 26+) and on desktop.
+- Video never leaves the device; there is no server.
+- Every impairment can be enabled on its own, and an experiment can be repeated exactly.
+- The signal can be inspected at every point of the chain.
+
+**Out of scope:** video editing, SECAM, input from real analog hardware, a fallback for browsers without WebGPU (they get a clear message).
+
+**What would be a failure:** artifacts painted over the picture instead of arising in the signal, or controls whose physical meaning is unclear.
+
+## 3. Approaches considered
+
+| Approach | Advantage | Drawback |
+|---|---|---|
+| A. Composite signal only | simple, fast | no antenna reception, no shared picture/sound faults |
+| **B. Whole TV channel (chosen)** | most physics, one channel for picture and sound | most work, highest load |
+| C. Build on ntsc-rs / pal-rs | quick path to the retro look | shared channel and probes would have to be added |
+
+## 4. Steps
+
+1. **Composite signal** (detailed below): PAL and NTSC, impairments, live preview, probes. Sound still plays unprocessed.
+2. **TV channel:** AM vision, FM sound on its own carrier, antenna, reflections, tuning, picture buzz in the sound.
+3. **Export and presets:** MP4, saved settings, home-screen install, Studio and Lab modes.
+4. **VHS:** FM luma recording, colour-under (about 627 kHz PAL, 629 kHz NTSC), time-base errors, dropouts, head switching, tracking, generation loss, linear and Hi-Fi sound.
+
+VHS slots in between the encoder and the channel, so a tape can be played over a cable or "broadcast".
+
+## 5. Step 1 in detail
+
+### 5.1 Chain
+
+    video -> field sampling -> ENCODER -> IMPAIRMENTS -> DECODER -> screen
+                                  |            |            |
+                                probe        probe        probe
+
+Every block reads and writes the same format: one frame of composite voltage as a contiguous run of samples. Blocks can therefore be bypassed, reordered and added.
+
+### 5.2 Standards
+
+| | PAL (B/G, D/K) | NTSC M |
+|---|---|---|
+| Lines / fields per second | 625 / 50 | 525 / 59.94 |
+| Subcarrier | 4.43361875 MHz | 3.579545 MHz |
+| Sampling (4x subcarrier) | 17.734475 MHz | 14.31818 MHz |
+| Samples per frame | 709,379 | 477,750 |
+| Samples per line | 1135.0064 | 910 |
+
+PAL has no whole number of samples per line, so a frame is stored as one run and line positions are computed. Subcarrier phase continues across frames; otherwise dot crawl would not move correctly.
+
+### 5.3 Encoder
+
+- Source is fitted to 4:3 by cropping or letterboxing, then split into interlaced fields by time.
+- RGB becomes luma plus colour components (U/V for PAL, I/Q for NTSC) with limited bandwidth.
+- Sync pulses, blanking and colour burst are added. PAL alternates the V phase line by line.
+
+### 5.4 Impairments
+
+Noise (as SNR in dB), bandwidth limit, reflection (delay, strength, polarity), interfering carrier (frequency, strength), 50/60 Hz mains hum, static and luma-dependent subcarrier phase error, signal level and saturation, line jitter and sync attenuation.
+
+Noise is a function of a chosen seed, the frame number and the sample number, so equal settings give an equal result.
+
+### 5.5 Decoder
+
+- **Sync:** edges are found in the received signal and pass through an adjustable flywheel loop, so tearing and rolling arise by themselves.
+- **Luma/chroma separation:** notch or comb filter.
+- **PAL:** simple decoder (Hanover bars) or delay line (phase error becomes loss of saturation).
+- **NTSC:** hue control.
+- Automatic gain control and colour killer, both switchable.
+
+### 5.6 Probes
+
+Oscilloscope of a selected line, spectrum, vectorscope. A probe can attach after the encoder, after the impairments, or inside the decoder.
+
+### 5.7 Interface
+
+    PHONE                       DESKTOP
+    +------------------+        +----------------------+-------------+
+    |     picture      |        |                      | Standard    |
+    +------------------+        |       picture        | Encoder     |
+    | probe (hideable) |        |                      | Impairments |
+    +------------------+        +----------------------+ Decoder     |
+    | Std | Impair | ..|        |        probe         |             |
+    | controls         |        +----------------------+-------------+
+    +------------------+
+
+- Holding the picture shows the original.
+- Every control has a unit, a default and a short explanation of what it physically changes.
+- Built-in test patterns (colour bars, frequency sweep) work without a video.
+
+## 6. Technology (builder's call)
+
+- TypeScript and Vite; signal processing in WebGPU compute shaders.
+- A plain CPU reference implementation used by tests; GPU results are compared with it.
+- Static site on GitHub Pages.
+- When the device cannot keep up, the preview drops frames but never simplifies the signal.
+
+## 7. Order of work
+
+Speed test on iPhone 15 Pro first (target: a PAL frame within 40 ms), then CPU reference, GPU version, video input, impairments, probes and interface. If the speed test fails, decide on a lower preview rate or shorter filters before continuing.
+
+## 8. Step 1 is done when
+
+- Colour bars pass a clean chain with no visible hue change in PAL and NTSC.
+- A phase error shifts hue in NTSC, reduces saturation in PAL with a delay line, and creates bars in simple PAL.
+- A fine monochrome pattern near the subcarrier creates false colour.
+- Equal settings and seed give an equal picture on the same device.
+- A video from the photo library plays on iPhone 15 Pro and in current desktop Chrome.
+
+## 9. Risks
+
+- **iPhone performance is unmeasured**, hence the speed test comes first.
+- The development environment has no real GPU. Tests check correctness; speed and look are checked on the owner's devices.
