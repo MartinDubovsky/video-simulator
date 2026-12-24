@@ -3,26 +3,77 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Video Simulator: speed test</title>
+    <meta name="theme-color" content="#15171a" />
+    <title>Video Simulator</title>
     <link rel="icon" href="data:," />
   </head>
   <body>
-    <h1>Speed test</h1>
-    <p>Runs full PAL frames through a simplified encode, impair and decode chain. Takes about a minute.</p>
-    <canvas id="screen" width="768" height="576"></canvas>
-    <p id="status" role="status">Keep this page open and the screen on during the test.</p>
-    <button id="start" type="button">Start test</button>
-    <button id="copy" type="button" hidden>Copy results</button>
-    <table>
-      <thead>
-        <tr><th>Test</th><th>Time per frame</th><th>Rating</th></tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <p class="hint">
-      A PAL frame lasts 40 ms. Up to 20 ms leaves room for video decoding, sound and the interface.
-      More filter taps mean sharper, more accurate filters. The last test shows whether the device slows down as it warms up.
-    </p>
-    <script type="module" src="/src/speed-test/main.ts"></script>
+    <main>
+      <div class="view">
+        <div class="picture">
+          <canvas id="screen" width="960" height="576" aria-label="Decoded picture. Hold to see the original."></canvas>
+          <div id="line-marker" hidden></div>
+          <span class="original-label">Original</span>
+          <p id="message" role="status" hidden></p>
+        </div>
+        <div class="transport">
+          <button id="play" type="button">Pause</button>
+          <button id="compare" type="button" aria-pressed="false">Original</button>
+          <button id="mute" type="button" hidden>Sound on</button>
+          <span id="readout"></span>
+        </div>
+        <div class="probe">
+          <div class="segments" role="radiogroup" aria-label="Probe">
+            <label><input type="radio" name="probe" value="none" /><span>No probe</span></label>
+            <label><input type="radio" name="probe" value="line" checked /><span>Line</span></label>
+            <label><input type="radio" name="probe" value="spectrum" /><span>Spectrum</span></label>
+            <label><input type="radio" name="probe" value="vectors" /><span>Vectors</span></label>
+          </div>
+          <div id="probe-panel">
+            <canvas id="probe" aria-label="Signal probe"></canvas>
+            <label class="line-select">
+              <span>Row <output id="probe-line-value"></output></span>
+              <input id="probe-line" type="range" min="0" max="575" value="200" />
+            </label>
+          </div>
+          <div id="points" class="segments small" role="radiogroup" aria-label="Probe point">
+            <label><input type="radio" name="point" value="encoder" /><span>After encoder</span></label>
+            <label><input type="radio" name="point" value="channel" checked /><span>After impairments</span></label>
+            <label><input type="radio" name="point" value="decoder" /><span>Decoded</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <nav aria-label="Settings">
+          <button type="button" data-tab="source">Source</button>
+          <button type="button" data-tab="encoder">Encoder</button>
+          <button type="button" data-tab="impairments">Impairments <span id="active-count"></span></button>
+          <button type="button" data-tab="decoder">Decoder</button>
+        </nav>
+        <div class="sections">
+          <div data-section="source">
+            <h2>Source</h2>
+            <label class="open">Open a video or photo<input id="file" type="file" accept="video/*,image/*" /></label>
+            <p class="note">It stays on this device. Sound is not simulated yet and plays as it is.</p>
+            <div class="patterns">
+              <button type="button" data-pattern="bars">Colour bars</button>
+              <button type="button" data-pattern="sweep">Frequency sweep</button>
+              <button type="button" data-pattern="rings">Rings</button>
+            </div>
+            <div class="blocks"></div>
+          </div>
+          <div data-section="encoder"><h2>Encoder</h2><div class="blocks"></div></div>
+          <div data-section="impairments"><h2>Impairments</h2><div class="blocks"></div></div>
+          <div data-section="decoder"><h2>Decoder</h2><div class="blocks"></div></div>
+          <p class="footer">
+            <button id="reset" type="button">Reset all settings</button>
+            <a href="./speed-test.html">Speed test</a>
+          </p>
+        </div>
+      </div>
+      <video id="video" playsinline loop aria-hidden="true"></video>
+    </main>
+    <script type="module" src="/src/app/main.ts"></script>
   </body>
 </html>

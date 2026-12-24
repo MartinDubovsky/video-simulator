@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Video Simulator: speed test</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <h1>Speed test</h1>
+    <p>Runs full PAL frames through a simplified encode, impair and decode chain. Takes about a minute.</p>
+    <canvas id="screen" width="768" height="576"></canvas>
+    <p id="status" role="status">Keep this page open and the screen on during the test.</p>
+    <button id="start" type="button">Start test</button>
+    <button id="copy" type="button" hidden>Copy results</button>
+    <table>
+      <thead>
+        <tr><th>Test</th><th>Time per frame</th><th>Rating</th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="hint">
+      A PAL frame lasts 40 ms. Up to 20 ms leaves room for video decoding, sound and the interface.
+      More filter taps mean sharper, more accurate filters. The last test shows whether the device slows down as it warms up.
+    </p>
+    <script type="module" src="/src/speed-test/main.ts"></script>
+  </body>
+</html>
