@@ -10,6 +10,7 @@ import { AudioStore } from './audio-store';
 import { BLOCKS, toDisplay, toSettings } from './controls';
 import type { Block, Control, Values } from './controls';
 import { exportVideo } from './exporter';
+import { Fullscreen } from './fullscreen';
 import { LiveSound } from './live-sound';
 import { Player } from './player';
 import type { PlayerOptions } from './player';
@@ -94,7 +95,7 @@ async function setPlaying(on: boolean): Promise<void> {
   }
   if (!on) source?.video?.pause();
   player?.setPlaying(on);
-  playButton.textContent = on ? 'Pause' : 'Play';
+  for (const button of [playButton, get('overlay-play')]) button.textContent = on ? 'Pause' : 'Play';
 }
 
 async function setSound(on: boolean): Promise<void> {
@@ -108,7 +109,7 @@ async function setSound(on: boolean): Promise<void> {
   }
   sound.enabled = on;
   muteButton.setAttribute('aria-pressed', String(on));
-  muteButton.textContent = on ? 'Sound on' : 'Sound off';
+  for (const button of [muteButton, get('overlay-sound')]) button.textContent = on ? 'Sound on' : 'Sound off';
 }
 
 fileInput.addEventListener('change', async () => {
@@ -187,6 +188,21 @@ compareButton.addEventListener('click', () => {
   pinned = !pinned;
   compareButton.setAttribute('aria-pressed', String(pinned));
   compare();
+});
+
+// ---- Full screen ----
+
+const fullscreen = new Fullscreen(screen.parentElement!, (active) =>
+  (active ? get('exit-fullscreen') : get('enter-fullscreen')).focus({ preventScroll: true }));
+get('enter-fullscreen').addEventListener('click', () => void fullscreen.toggle());
+get('exit-fullscreen').addEventListener('click', () => void fullscreen.toggle());
+get('overlay-play').addEventListener('click', () => playButton.click());
+get('overlay-sound').addEventListener('click', () => muteButton.click());
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.key === 'Escape' && fullscreen.active) void fullscreen.toggle();
+  // Typing a preset name must not switch anything.
+  if (e.key.toLowerCase() === 'f' && !(e.target as Element).matches('input[type=text], select')) void fullscreen.toggle();
 });
 
 // ---- Controls ----
@@ -320,7 +336,7 @@ function updateVisibility(): void {
     point = 'cable';
   }
   lineInput.max = String(standard().activeRows - 1);
-  const { aspect } = rasterWindow(standard(), toDisplay(values).area);
+  const { aspect } = rasterWindow(standard(), toDisplay(values));
   document.querySelector<HTMLElement>('.view')!.style.setProperty('--aspect', String(aspect));
   updateLine();
 }
@@ -480,7 +496,7 @@ exportSave.addEventListener('click', async () => {
 function updateLine(): void {
   const row = Math.min(lineInput.valueAsNumber, standard().activeRows - 1);
   lineOutput.textContent = String(row);
-  const { row0, row1 } = rasterWindow(standard(), toDisplay(values).area);
+  const { row0, row1 } = rasterWindow(standard(), toDisplay(values));
   lineMarker.style.top = `${((row + 0.5 - row0) / (row1 - row0)) * 100}%`;
   lineMarker.hidden = probe !== 'line' || row < row0 || row >= row1;
 }

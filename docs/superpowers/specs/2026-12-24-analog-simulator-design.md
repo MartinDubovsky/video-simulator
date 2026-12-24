@@ -118,6 +118,14 @@ The owner asked for the remaining steps in one go. Decisions made while building
 - **Export:** a separate, unhurried run through the same chain. H.264 and AAC where the browser can encode them.
 - **Not built:** adjacent-channel interference, stereo (A2, NICAM), chroma crosstalk between tape tracks, NTSC hue drift.
 
+## 5c. Speed
+
+- Frame and line counts are constants in the shaders, and sample positions wrap by comparison. Integer division inside filter loops was the main cost.
+- Filters read their stretch of the signal once into workgroup memory and fold symmetric coefficients.
+- Stages with nothing to do are left out.
+- The decoded frame is drawn once into a small picture. Scanlines and full screen only read that picture.
+- `/speed-test.html` measures the real chain, with the time of each stage where the browser offers GPU timestamps.
+
 ## 6. Technology (builder's call)
 
 - TypeScript and Vite; signal processing in WebGPU compute shaders.

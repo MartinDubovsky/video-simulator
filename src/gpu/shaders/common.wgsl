@@ -40,18 +40,29 @@ const COS4 = vec4f(1, 0, -1, 0);
 struct LinePos { line: u32, pos: f32 }
 
 fn lineAt(n: u32) -> LinePos {
-  let line = n * p.lines / p.total;
-  return LinePos(line, f32(n * p.lines - line * p.total) / f32(p.lines));
+  let line = n * LINES / TOTAL;
+  return LinePos(line, f32(n * LINES - line * TOTAL) / f32(LINES));
 }
 
+// For positions at most one frame outside. Divisions would be far too slow here.
 fn wrapped(n: i32) -> u32 {
-  let total = i32(p.total);
-  return u32(((n % total) + total) % total);
+  let total = i32(TOTAL);
+  return u32(n + select(0, total, n < 0) - select(0, total, n >= total));
 }
 
 fn quarter(n: u32) -> u32 {
-  return (n + (p.frame % 4u) * p.total) % 4u;
+  return (n + p.frame * TOTAL) & 3u;
 }
+
+// Filters run in groups of neighbouring samples. A group first copies its stretch of the signal into
+// fast shared memory, `GROUP` samples and half a filter on either side, and all filters fold in the
+// middle: both sides use the same coefficient.
+const GROUP = 256u;
+const WINDOW = GROUP + TAPS - 1u;
+const WIDE_WINDOW = GROUP + WIDE_TAPS - 1u;
+
+// Sample of the signal that belongs to place `i` of a group's window.
+fn windowSample(group: u32, i: u32, mid: i32) -> u32 { return wrapped(i32(group * GROUP + i) - mid); }
 
 fn pictureRow(line: u32) -> i32 {
   let perField = p.rows / 2u;
@@ -65,7 +76,7 @@ fn pictureRow(line: u32) -> i32 {
 }
 
 fn vSwitch(line: u32) -> f32 {
-  return select(1.0, -1.0, p.pal == 1u && (line + p.frame % 2u) % 2u == 1u);
+  return select(1.0, -1.0, PAL && (line + p.frame % 2u) % 2u == 1u);
 }
 
 fn pcg(v: u32) -> u32 {

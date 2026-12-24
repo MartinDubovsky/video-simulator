@@ -113,5 +113,10 @@ export function channelFilters(std: Standard, s: ChannelSettings) {
   }, fs);
   // Narrow window around DC for the sound carrier after it has been shifted there.
   const narrow = designFilter((f) => fall(Math.abs(f), 0.02e6, 0.2e6), fs);
-  return { video, receiver, narrow };
+  const tone = narrow.map((_, i) => {
+    // The same window, shifted up to the sound carrier.
+    const angle = (-2 * Math.PI * sound * ((i >> 1) - WIDE_MID)) / fs;
+    return narrow[i & ~1]! * (i % 2 === 0 ? Math.cos(angle) : Math.sin(angle));
+  });
+  return { video, receiver, narrow, tone };
 }

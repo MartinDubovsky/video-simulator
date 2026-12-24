@@ -8,7 +8,7 @@
   </head>
   <body>
     <h1>Speed test</h1>
-    <p>Runs full PAL frames through a simplified encode, impair and decode chain. Takes about a minute.</p>
+    <p>Runs full PAL frames through the real signal chain, from a clean cable to a tape copied five times. Takes about a minute.</p>
     <canvas id="screen" width="768" height="576"></canvas>
     <p id="status" role="status">Keep this page open and the screen on during the test.</p>
     <button id="start" type="button">Start test</button>
@@ -21,7 +21,7 @@
     </table>
     <p class="hint">
       A PAL frame lasts 40 ms. Up to 20 ms leaves room for video decoding, sound and the interface.
-      More filter taps mean sharper, more accurate filters. The last test shows whether the device slows down as it warms up.
+      The copied results also contain the time of each stage, if the browser can measure it.
     </p>
     <script type="module" src="/src/speed-test/main.ts"></script>
   </body>

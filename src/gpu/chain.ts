@@ -8,6 +8,7 @@ import { KILLER_THRESHOLD, VERTICAL_THRESHOLD } from '../signal/sync';
 import { SOURCE_WIDTH } from '../signal/picture';
 import { rasterWindow } from '../signal/window';
 import type { Area } from '../signal/window';
+import type { ImpairmentSettings } from '../signal/settings';
 import { packParams, paramsStruct } from './params';
 import type { ChainSettings } from './params';
 import channelShader from './shaders/channel.wgsl?raw';
@@ -21,6 +22,7 @@ import tapeShader from './shaders/tape.wgsl?raw';
 
 const WIDE_ORDER = [
   'tapeRecord', 'tapeHeads', 'tapePlay', 'tapeChroma', 'channelVideo', 'channelReceiver', 'channelNarrow',
+  'channelSound',
 ] as const;
 const screaming = (name: string) => name.replace(/[A-Z]/g, '_$&').toUpperCase();
 
@@ -38,6 +40,10 @@ const VIEWS: View[] = ['woven', 'first-field', 'second-field', 'original'];
 /** How the decoded frame is drawn on the screen. */
 export interface DisplaySettings {
   area: Area;
+  /** Share of the blanking area that is visible around the picture in the full view, 0..1. */
+  surroundings: number;
+  /** Share of the picture hidden behind each edge in the cropped view. */
+  hidden: number;
   /** Brightens the area outside the picture, so that sync pulses stand out from blanking. */
   reveal: boolean;
   /** Steady scanlines stay in place; interlaced ones move by half a line with every field. */
@@ -49,12 +55,12 @@ export interface DisplaySettings {
 }
 
 export const PLAIN_DISPLAY: DisplaySettings = {
-  area: 'picture', reveal: false, scan: 'off', strength: 0, afterglow: 0,
+  area: 'picture', surroundings: 1, hidden: 0.04, reveal: false, scan: 'off', strength: 0, afterglow: 0,
 };
 
 /** Fills the `View` struct of display.wgsl. */
 function packView(std: Standard, view: View, d: DisplaySettings, height: number): ArrayBuffer {
-  const w = rasterWindow(std, d.area);
+  const w = rasterWindow(std, d);
   const data = new ArrayBuffer(48);
   const scan = ['off', 'steady', 'interlaced'].indexOf(d.scan);
   new Uint32Array(data, 0, 4).set([VIEWS.indexOf(view), scan, +(d.area === 'full'), +d.reveal]);
@@ -63,6 +69,11 @@ function packView(std: Standard, view: View, d: DisplaySettings, height: number)
   ]);
   return data;
 }
+
+/** Rows above and below the visible area in the raster picture, as in display.wgsl. */
+const SPARE_ROWS = 4;
+/** More would not show anything new: a line has about 1100 samples. */
+const MAX_RASTER_WIDTH = 1536;
 
 /** Numbers in `Timing` before the per-line records, and in one record. See common.wgsl. */
 const TIMING_HEAD = 6;
@@ -78,8 +89,8 @@ export interface TimingReadout {
 
 export interface Chain {
   readonly std: Standard;
-  /** Copies the current source picture for the first (0) or second (1) field. */
-  capture(field: 0 | 1, source: HTMLCanvasElement): void;
+  /** Copies the current source picture for the first field (0), the second (1) or both. */
+  capture(field: 0 | 1 | 'both', source: HTMLCanvasElement): void;
   /**
    * Runs one frame through the whole chain. `sound` is the phase of the sound carrier from
    * `SoundTransmitter`; without it the carrier is silent.
@@ -90,6 +101,8 @@ export interface Chain {
   show(target: GPUTexture, view: View, display: DisplaySettings): void;
   readSignal(point: ProbePoint, ranges: { start: number; length: number }[]): Promise<Float32Array[]>;
   readTiming(): Promise<TimingReadout>;
+  /** GPU time of each stage of the last frame in milliseconds. Empty where the browser cannot measure it. */
+  readStageTimes(): Promise<Record<string, number>>;
   destroy(): void;
 }
 
@@ -100,6 +113,10 @@ export async function createChain(
   initial: ChainSettings,
 ): Promise<Chain> {
   const constants = [
+    // Constants rather than uniforms: the compiler turns divisions by them into something fast.
+    `const TOTAL = ${std.samplesPerFrame}u;`,
+    `const LINES = ${std.lines}u;`,
+    `const PAL = ${std.name === 'PAL'};`,
     `const TAPS = ${TAPS}u;`,
     `const MID = ${MID};`,
     `const VERTICAL_THRESHOLD = ${VERTICAL_THRESHOLD};`,
@@ -127,7 +144,7 @@ export async function createChain(
   const workA = buffer(total * 4);
   const workB = buffer(total * 4);
   const taped = buffer(total * 4, GPUBufferUsage.COPY_DST);
-  const cable = buffer(total * 4);
+  const cable = buffer(total * 4, GPUBufferUsage.COPY_DST);
   const received = buffer(total * 4, GPUBufferUsage.COPY_DST);
   const tapeIn = buffer(total * 4, GPUBufferUsage.COPY_DST);
   const phases = buffer(total * 4);
@@ -151,7 +168,8 @@ export async function createChain(
     device.createTexture({
       size: [SOURCE_WIDTH, std.activeRows],
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
+        | GPUTextureUsage.RENDER_ATTACHMENT,
     }),
   ) as [GPUTexture, GPUTexture];
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -166,6 +184,8 @@ export async function createChain(
     });
   const perSample = Math.ceil(total / 256);
   const perLine = Math.ceil(std.lines / 32);
+  // Browsers only accept bindings that a shader really uses.
+  const withoutParams = new Set(['integrate', 'joinLines', 'filterHeads', 'tune', 'averageLines', 'findCarrier']);
   const pass = async (
     module: GPUShaderModule,
     entryPoint: string,
@@ -173,12 +193,12 @@ export async function createChain(
     resources: Record<number, GPUBuffer | GPUTexture | GPUSampler>,
   ) => {
     const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } });
-    return { pipeline, count, group: group(pipeline, { 0: params, ...resources }) };
+    return { pipeline, count, group: group(pipeline, withoutParams.has(entryPoint) ? resources : { 0: params, ...resources }) };
   };
 
   const line16 = Math.ceil(std.lines / 16);
   // `base` and `separated` are free while the tape and the channel run, so both stages borrow them.
-  const [encodePasses, tapePasses, impairPasses, channelPasses, decodePasses] = await Promise.all([
+  const [encodePasses, tapePasses, channelPasses, decodePasses] = await Promise.all([
     Promise.all([
       pass(encodeModule, 'samplePictures', perSample, { 2: pictures[0], 3: pictures[1], 4: sampler, 5: base }),
       pass(encodeModule, 'encode', perSample, { 1: coeffs, 6: base, 7: encoded }),
@@ -189,15 +209,8 @@ export async function createChain(
       pass(tapeModule, 'joinLines', 1, { 5: lineSums }),
       pass(tapeModule, 'readHeads', perSample, { 2: tapeIn, 4: phases, 5: lineSums, 6: envelope, 9: base }),
       pass(tapeModule, 'filterHeads', perSample, { 8: base, 9: separated, 15: wide }),
-      pass(tapeModule, 'demodulate', perSample, { 3: workA, 8: separated }),
-      pass(tapeModule, 'deemphasize', perSample, { 2: workA, 3: workB, 15: wide }),
+      pass(tapeModule, 'deemphasize', perSample, { 3: workB, 8: separated, 15: wide }),
       pass(tapeModule, 'assemble', perSample, { 3: taped, 6: envelope, 7: motion, 8: separated, 10: workB }),
-    ]),
-    Promise.all([
-      pass(impairModule, 'displace', perSample, { 2: taped, 3: workA }),
-      pass(impairModule, 'distort', perSample, { 1: coeffs, 2: workA, 3: workB }),
-      pass(impairModule, 'addInterference', perSample, { 2: workB, 3: workA }),
-      pass(impairModule, 'limitBand', perSample, { 1: coeffs, 2: workA, 3: cable }),
     ]),
     Promise.all([
       pass(channelModule, 'transmit', perSample, { 2: cable, 5: waveA, 6: soundPhase, 15: wide }),
@@ -217,9 +230,66 @@ export async function createChain(
       pass(decodeModule, 'finish', perSample, { 4: components, 5: separated }),
     ]),
   ]);
-  type Passes = (typeof encodePasses)[number][];
-  const dispatch = (encoder: GPUCommandEncoder, steps: Passes) => {
-    const compute = encoder.beginComputePass();
+  type Step = (typeof encodePasses)[number];
+
+  // Impairments are chained as needed, so a stage that is switched off costs nothing.
+  const impairStages = {
+    displace: { coeffs: false, needed: (i: ImpairmentSettings) => i.jitter > 0 },
+    distort: {
+      coeffs: true,
+      needed: (i: ImpairmentSettings) =>
+        i.phaseStatic !== 0 || i.phaseDifferential !== 0 || i.syncClip < 1 || i.level !== 1,
+    },
+    addInterference: {
+      coeffs: false,
+      needed: (i: ImpairmentSettings) => i.echoGain !== 0 || i.carrierLevel > 0 || i.humLevel > 0 || i.noise > 0,
+    },
+    limitBand: { coeffs: true, needed: (i: ImpairmentSettings) => i.bandwidth > 0 },
+  };
+  type ImpairStage = keyof typeof impairStages;
+  const stageNames = Object.keys(impairStages) as ImpairStage[];
+  const impairPipelines = Object.fromEntries(await Promise.all(stageNames.map(async (entryPoint) => [
+    entryPoint,
+    await device.createComputePipelineAsync({ layout: 'auto', compute: { module: impairModule, entryPoint } }),
+  ] as const))) as Record<ImpairStage, GPUComputePipeline>;
+  const impairSteps = new Map<string, Step>();
+  const impairRoute = (settings: ImpairmentSettings): Step[] => {
+    const names = stageNames.filter((name) => impairStages[name].needed(settings));
+    return names.map((name, k) => {
+      const from = k === 0 ? taped : [workA, workB][(k - 1) % 2]!;
+      const to = k === names.length - 1 ? cable : [workA, workB][k % 2]!;
+      const key = [name, k, to === cable].join();
+      let step = impairSteps.get(key);
+      if (!step) {
+        const pipeline = impairPipelines[name];
+        const resources: Record<number, GPUBuffer> = { 2: from, 3: to };
+        if (impairStages[name].coeffs) resources[1] = coeffs;
+        if (name !== 'limitBand') resources[0] = params;
+        step = { pipeline, count: perSample, group: group(pipeline, resources) };
+        impairSteps.set(key, step);
+      }
+      return step;
+    });
+  };
+
+  const stages = ['encoder', 'tape', 'impairments', 'channel', 'decoder', 'display'] as const;
+  type Stage = (typeof stages)[number];
+  const clock = device.features.has('timestamp-query')
+    ? device.createQuerySet({ type: 'timestamp', count: stages.length * 2 })
+    : undefined;
+  const clockBuffer = clock && device.createBuffer({
+    size: stages.length * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+  });
+  let timed = new Set<Stage>();
+  const timestamps = (stage: Stage) => {
+    if (!clock) return {};
+    timed.add(stage);
+    const at = stages.indexOf(stage) * 2;
+    return { timestampWrites: { querySet: clock, beginningOfPassWriteIndex: at, endOfPassWriteIndex: at + 1 } };
+  };
+
+  const dispatch = (encoder: GPUCommandEncoder, stage: Stage, steps: Step[]) => {
+    const compute = encoder.beginComputePass(timestamps(stage));
     for (const step of steps) {
       compute.setPipeline(step.pipeline);
       compute.setBindGroup(0, step.group);
@@ -234,9 +304,31 @@ export async function createChain(
     fragment: { module: displayModule, entryPoint: 'display', targets: [{ format }] },
   });
   const viewBuffer = uniform(48);
-  const displayGroup = group(display, {
-    0: params, 2: timing, 3: components, 4: pictures[0], 5: sampler, 6: viewBuffer,
+  const rasterFormat = 'rgba8unorm';
+  const rasterize = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: displayModule, entryPoint: 'fullscreen' },
+    fragment: { module: displayModule, entryPoint: 'rasterize', targets: [{ format: rasterFormat }] },
   });
+  const rasterizeGroup = group(rasterize, { 0: params, 2: timing, 3: components, 6: viewBuffer });
+  let raster: { texture: GPUTexture; group: GPUBindGroup } | undefined;
+  /** What the raster picture shows; empty after a new frame. */
+  let rasterKey = '';
+  const rasterFor = (width: number, height: number) => {
+    if (raster?.texture.width === width && raster.texture.height === height) return raster;
+    raster?.texture.destroy();
+    rasterKey = '';
+    const texture = device.createTexture({
+      size: [width, height],
+      format: rasterFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    raster = {
+      texture,
+      group: group(display, { 0: params, 4: pictures[0], 5: sampler, 6: viewBuffer, 7: texture }),
+    };
+    return raster;
+  };
 
   let designed = '';
   let designedTape = '';
@@ -268,7 +360,12 @@ export async function createChain(
   return {
     std,
     capture(field, source) {
-      device.queue.copyExternalImageToTexture({ source }, { texture: pictures[field] }, [SOURCE_WIDTH, std.activeRows]);
+      const size = [SOURCE_WIDTH, std.activeRows];
+      device.queue.copyExternalImageToTexture({ source }, { texture: pictures[field === 1 ? 1 : 0] }, size);
+      if (field !== 'both') return;
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToTexture({ texture: pictures[0] }, { texture: pictures[1] }, size);
+      device.queue.submit([encoder.finish()]);
     },
     process(frame, settings, sound) {
       const { encoder: e, impairments: i, decoder: d } = settings;
@@ -289,12 +386,14 @@ export async function createChain(
       if (channel.on && designedChannel !== channelKey) {
         designedChannel = channelKey;
         const f = channelFilters(std, channel);
-        uploadWide({ channelVideo: f.video, channelReceiver: f.receiver, channelNarrow: f.narrow });
+        uploadWide({ channelVideo: f.video, channelReceiver: f.receiver, channelNarrow: f.narrow, channelSound: f.tone });
       }
 
+      timed = new Set();
+      rasterKey = '';
       device.queue.writeBuffer(params, 0, packParams(std, frame, settings));
       let encoder = device.createCommandEncoder();
-      dispatch(encoder, encodePasses);
+      dispatch(encoder, 'encoder', encodePasses);
       if (tape.on) {
         for (let g = 0; g < tape.generations; g++) {
           encoder.copyBufferToBuffer(g === 0 ? encoded : taped, 0, tapeIn, 0, total * 4);
@@ -304,20 +403,22 @@ export async function createChain(
           device.queue.writeBuffer(motion, 0, m.lines as Float32Array<ArrayBuffer>);
           device.queue.writeBuffer(envelope, 0, m.envelope as Float32Array<ArrayBuffer>);
           encoder = device.createCommandEncoder();
-          dispatch(encoder, tapePasses);
+          dispatch(encoder, 'tape', tapePasses);
         }
       } else {
         encoder.copyBufferToBuffer(encoded, 0, taped, 0, total * 4);
       }
-      dispatch(encoder, impairPasses);
+      const route = impairRoute(i);
+      if (route.length) dispatch(encoder, 'impairments', route);
+      else encoder.copyBufferToBuffer(taped, 0, cable, 0, total * 4);
       if (channel.on) {
         const silence = new Float32Array(Math.ceil(total / SOUND_STEP) + 2);
         device.queue.writeBuffer(soundPhase, 0, (sound ?? silence) as Float32Array<ArrayBuffer>);
-        dispatch(encoder, channelPasses);
+        dispatch(encoder, 'channel', channelPasses);
       } else {
         encoder.copyBufferToBuffer(cable, 0, received, 0, total * 4);
       }
-      dispatch(encoder, decodePasses);
+      dispatch(encoder, 'decoder', decodePasses);
       device.queue.submit([encoder.finish()]);
     },
     async readSound(frame) {
@@ -326,14 +427,25 @@ export async function createChain(
     },
     show(target, view, settings) {
       device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, target.height));
+      const w = rasterWindow(std, settings);
+      const picture = rasterFor(Math.min(target.width, MAX_RASTER_WIDTH), w.row1 - w.row0 + 2 * SPARE_ROWS);
       const encoder = device.createCommandEncoder();
-      const render = encoder.beginRenderPass({
-        colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
-      });
-      render.setPipeline(display);
-      render.setBindGroup(0, displayGroup);
-      render.draw(3);
-      render.end();
+      const draw = (to: GPUTexture, pipeline: GPURenderPipeline, resources: GPUBindGroup, timing = {}) => {
+        const render = encoder.beginRenderPass({
+          colorAttachments: [{ view: to.createView(), loadOp: 'clear', storeOp: 'store' }],
+          ...timing,
+        });
+        render.setPipeline(pipeline);
+        render.setBindGroup(0, resources);
+        render.draw(3);
+        render.end();
+      };
+      const key = [w.x0, w.x1, w.row0, settings.reveal].join();
+      if (view !== 'original' && key !== rasterKey) {
+        rasterKey = key;
+        draw(picture.texture, rasterize, rasterizeGroup);
+      }
+      draw(target, display, picture.group, timestamps('display'));
       device.queue.submit([encoder.finish()]);
     },
     readSignal(point, ranges) {
@@ -352,7 +464,28 @@ export async function createChain(
         offset: Float32Array.from({ length: std.lines }, (_, l) => t[TIMING_HEAD + l * TIMING_LINE]!),
       };
     },
+    async readStageTimes() {
+      if (!clock || !clockBuffer) return {};
+      const used = [...timed];
+      const staging = device.createBuffer({
+        size: clockBuffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.resolveQuerySet(clock, 0, clock.count, clockBuffer, 0);
+      encoder.copyBufferToBuffer(clockBuffer, 0, staging, 0, clockBuffer.size);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const t = new BigInt64Array(staging.getMappedRange().slice(0));
+      staging.destroy();
+      return Object.fromEntries(used.map((stage) => {
+        const at = stages.indexOf(stage) * 2;
+        return [stage, Number(t[at + 1]! - t[at]!) / 1e6];
+      }));
+    },
     destroy() {
+      raster?.texture.destroy();
+      clock?.destroy();
+      clockBuffer?.destroy();
       [taped, cable, tapeIn, phases, lineSums, envelope, motion, waveA, antenna, carrier, soundPhase, soundOut, wide,
         base, encoded, workA, workB, received, separated, components, timing, coeffs, params, viewBuffer, ...pictures]
         .forEach((r) => r.destroy());

@@ -52,11 +52,15 @@ export function tapeMotion(std: Standard, s: TapeSettings, frame: number, genera
 
   const total = std.samplesPerFrame;
   const envelope = new Float32Array(Math.ceil(total / ENVELOPE_STEP) + 2).fill(1);
+  const perLine = Math.ceil(total / std.lines / ENVELOPE_STEP);
   const period = total / std.lines;
   const drift = Math.sin(2 * Math.PI * 0.07 * (frame / std.frameRate) + phase(4));
-  for (let i = 0; i < envelope.length; i++) {
-    const line = (i * ENVELOPE_STEP) / period;
-    envelope[i] = trackingLevel(s.tracking, (((line + SWITCH_LINES) % perField) / perField), drift);
+  if (s.tracking > 0) {
+    // Tracking changes slowly down the field, once per line is enough.
+    for (let i = 0; i < envelope.length; i += perLine) {
+      const line = (i * ENVELOPE_STEP) / period;
+      envelope.fill(trackingLevel(s.tracking, ((line + SWITCH_LINES) % perField) / perField, drift), i, i + perLine);
+    }
   }
   const fade = (start: number, length: number, level: number) => {
     const end = Math.min(envelope.length, Math.ceil((start + length) / ENVELOPE_STEP));

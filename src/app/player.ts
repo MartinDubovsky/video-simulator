@@ -170,7 +170,7 @@ export class Player {
     if (this.options.std !== std) await this.build();
   }
 
-  private capture(field: 0 | 1): void {
+  private capture(field: 0 | 1 | 'both'): void {
     if (!this.source || !this.chain) return;
     drawFitted(this.stage, this.source, this.options.fit);
     this.chain.capture(field, this.stage.canvas);
@@ -195,7 +195,7 @@ export class Player {
       const scale = Math.min(1, MAX_WIDTH / width);
       return { width: Math.round(width * scale), height: Math.round(height * scale) };
     }
-    const w = rasterWindow(std, display.area);
+    const w = rasterWindow(std, display);
     return { width: Math.round(SOURCE_WIDTH * (w.x1 - w.x0)), height: w.row1 - w.row0 };
   }
 
@@ -219,8 +219,7 @@ export class Player {
     if (!this.running) {
       if (!this.dirty) return;
       this.dirty = false;
-      this.capture(0);
-      this.capture(1);
+      this.capture('both');
       this.process(Math.max(this.processed, 0));
       this.show(this.options.display.scan === 'off' ? 'woven' : 'first-field');
       return;
@@ -234,10 +233,11 @@ export class Player {
       field, this.options.motion, this.captured, this.processed, this.options.display.scan,
     );
     if (plan.captureFirst) {
-      this.capture(0);
+      this.capture(plan.captureSecond ? 'both' : 0);
       this.captured = plan.frame;
+    } else if (plan.captureSecond) {
+      this.capture(1);
     }
-    if (plan.captureSecond) this.capture(1);
     if (plan.process) this.process(plan.frame);
     if (plan.view !== 'keep') this.show(plan.view);
   };
