@@ -1,0 +1,93 @@
+:root {
+  color-scheme: dark;
+  font: 17px/1.5 system-ui, sans-serif;
+  background: #15171a;
+  color: #e8e6e1;
+}
+
+body {
+  box-sizing: border-box;
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: max(1rem, env(safe-area-inset-top)) 1rem calc(2rem + env(safe-area-inset-bottom));
+}
+
+h1 {
+  margin: 0.5rem 0 0;
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  border-radius: 6px;
+}
+
+button {
+  min-height: 48px;
+  padding: 0 1.25rem;
+  border: 0;
+  border-radius: 6px;
+  background: #f2c14e;
+  color: #15171a;
+  font: inherit;
+  font-weight: 600;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+
+#copy {
+  background: #33383f;
+  color: inherit;
+}
+
+.error {
+  color: #ff9b85;
+}
+
+table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid #33383f;
+  text-align: left;
+}
+
+th {
+  color: #a5a9af;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+tr[data-note='comfortable'] td:last-child {
+  color: #8fd19e;
+}
+
+tr[data-note='tight'] td:last-child {
+  color: #f2c14e;
+}
+
+tr[data-note='too slow'] td:last-child {
+  color: #ff9b85;
+}
+
+.hint {
+  color: #a5a9af;
+  font-size: 0.9rem;
+}
