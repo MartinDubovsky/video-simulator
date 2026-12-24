@@ -1,15 +1,20 @@
 import './style.css';
 import type { Chain, ProbePoint } from '../gpu/chain';
-import { spectrum } from '../probes/analysis';
-import { drawLine, drawSpectrum, drawVectors } from '../probes/draw';
+import { complexSpectrum, spectrum } from '../probes/analysis';
+import { drawCarrier, drawLine, drawSpectrum, drawVectors } from '../probes/draw';
 import { colorBars, frequencySweep, zonePlate } from '../signal/picture';
 import { NTSC, PAL, lineStart } from '../signal/standards';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
-import { BLOCKS, defaults, toDisplay, toSettings } from './controls';
-import type { Block, Control, Section, Values } from './controls';
+import { AudioStore } from './audio-store';
+import { BLOCKS, toDisplay, toSettings } from './controls';
+import type { Block, Control, Values } from './controls';
+import { exportVideo } from './exporter';
+import { LiveSound } from './live-sound';
 import { Player } from './player';
 import type { PlayerOptions } from './player';
+import { PRESETS, applyPreset, mergeStored, presetValues, recall, remember } from './presets';
+import type { Preset } from './presets';
 import { fileSource, patternSource } from './source';
 import type { Source } from './source';
 
@@ -27,17 +32,23 @@ const compareButton = get<HTMLButtonElement>('compare');
 const fileInput = get<HTMLInputElement>('file');
 const video = get<HTMLVideoElement>('video');
 const readout = get('readout');
+const pointSelect = get<HTMLSelectElement>('point');
 
 const PATTERNS = { bars: colorBars, sweep: frequencySweep, rings: zonePlate };
 type PatternName = keyof typeof PATTERNS;
 type Probe = 'none' | 'line' | 'spectrum' | 'vectors';
 
-let values: Values = defaults();
+let values: Values = mergeStored(recall('settings', null));
 let source: Source | undefined;
 let pattern: PatternName | undefined = 'bars';
 let probe: Probe = 'line';
-let point: ProbePoint = 'channel';
+let point: ProbePoint = 'cable';
 let player: Player | undefined;
+/** The opened video file. Patterns and photos have none. */
+let videoFile: File | undefined;
+let audio: AudioStore | undefined;
+let exporting = false;
+const sound = new LiveSound();
 
 const standard = (): Standard => (values.std === 'NTSC' ? NTSC : PAL);
 const options = (): PlayerOptions => ({
@@ -55,13 +66,17 @@ function say(text: string): void {
 
 // ---- Source ----
 
-function setSource(next: Source, name?: PatternName): void {
+function setSource(next: Source, name?: PatternName, file?: File, store?: AudioStore): void {
   const previous = source;
+  const oldAudio = audio;
   source = next;
   pattern = name;
+  videoFile = file;
+  audio = store;
   player?.setSource(next);
+  sound.setMedia(store, next.video);
   previous?.dispose();
-  muteButton.hidden = !next.video;
+  oldAudio?.dispose();
   document.querySelectorAll<HTMLButtonElement>('[data-pattern]').forEach((b) =>
     b.setAttribute('aria-pressed', String(b.dataset.pattern === name)));
 }
@@ -82,16 +97,42 @@ async function setPlaying(on: boolean): Promise<void> {
   playButton.textContent = on ? 'Pause' : 'Play';
 }
 
+async function setSound(on: boolean): Promise<void> {
+  if (on) {
+    try {
+      await sound.unlock();
+    } catch {
+      say('Sound could not be started.');
+      on = false;
+    }
+  }
+  sound.enabled = on;
+  muteButton.setAttribute('aria-pressed', String(on));
+  muteButton.textContent = on ? 'Sound on' : 'Sound off';
+}
+
 fileInput.addEventListener('change', async () => {
   const file = fileInput.files?.[0];
   fileInput.value = ''; // lets the same file be chosen again
   if (!file) return;
   say('Opening…');
+  // Started here, while the browser still counts this as an action of the user.
+  const soundReady = file.type.startsWith('image/') ? undefined : setSound(true);
   // The video element is shared, so an old video has to go before a new one loads.
   if (source?.video) usePattern('bars');
   try {
-    setSource(await fileSource(file, video));
-    say('');
+    const next = await fileSource(file, video);
+    let note = '';
+    let store: AudioStore | undefined;
+    if (next.video) {
+      const opened = await AudioStore.open(file);
+      store = opened.store;
+      if (!store && !opened.silent) note = 'This browser cannot decode the sound of this video.';
+      await store?.prepare(0);
+    }
+    setSource(next, undefined, next.video && file, store);
+    say(note);
+    await soundReady;
     await setPlaying(true);
   } catch (e) {
     say(e instanceof Error ? e.message : String(e));
@@ -103,10 +144,7 @@ playButton.addEventListener('click', () => {
   say('');
   void setPlaying(!player?.playing);
 });
-muteButton.addEventListener('click', () => {
-  video.muted = !video.muted;
-  muteButton.textContent = video.muted ? 'Sound off' : 'Sound on';
-});
+muteButton.addEventListener('click', () => void setSound(!sound.enabled));
 document.querySelectorAll<HTMLButtonElement>('[data-pattern]').forEach((button) =>
   button.addEventListener('click', () => {
     say('');
@@ -115,6 +153,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-pattern]').forEach((button) 
 
 let resume = false;
 document.addEventListener('visibilitychange', () => {
+  if (exporting) return;
   if (document.hidden) {
     resume = player?.playing ?? false;
     void setPlaying(false);
@@ -129,6 +168,7 @@ let held = false;
 let pinned = false;
 const compare = () => {
   player?.setComparing(held || pinned);
+  sound.original = held || pinned;
   screen.parentElement!.classList.toggle('original', held || pinned);
 };
 screen.addEventListener('pointerdown', (e) => {
@@ -162,8 +202,14 @@ function change(id: string, value: Values[string]): void {
   values[id] = value;
   // Patterns are drawn for the number of lines of a standard.
   if (standard() !== before && pattern) usePattern(pattern);
+  applyValues();
+}
+
+function applyValues(): void {
+  sound.tone = values['tone.on'] === true;
   player?.update(options());
   updateVisibility();
+  remember('settings', values);
 }
 
 function renderControl(c: Control): HTMLElement {
@@ -243,7 +289,7 @@ function renderBlock(block: Block): HTMLElement {
 
 function renderControls(): void {
   document.querySelectorAll<HTMLElement>('[data-section]').forEach((panel) => {
-    panel.querySelector('.blocks')!.replaceChildren(
+    panel.querySelector('.blocks')?.replaceChildren(
       ...BLOCKS.filter((b) => b.section === panel.dataset.section).map(renderBlock));
   });
   updateVisibility();
@@ -260,28 +306,173 @@ function updateVisibility(): void {
     const controls = element.querySelector<HTMLElement>('.block-controls');
     if (controls && block.on !== undefined) controls.hidden = values[`${block.id}.on`] !== true;
   }
-  const active = BLOCKS.filter((b) => b.section === 'impairments' && values[`${b.id}.on`] === true).length;
-  get('active-count').textContent = active ? String(active) : '';
+  for (const [tab, on] of [
+    ['tape', values['tape.on'] === true],
+    ['impairments', BLOCKS.some((b) => b.section === 'impairments' && values[`${b.id}.on`] === true)],
+    ['channel', values['channel.on'] === true],
+  ] as const) document.querySelector(`[data-tab=${tab}]`)!.classList.toggle('active', on);
+  // Points behind a stage that is switched off show the same as the one before.
+  for (const [value, on] of [['tape', values['tape.on']], ['antenna', values['channel.on']], ['receiver', values['channel.on']]] as const) {
+    pointSelect.querySelector<HTMLOptionElement>(`[value=${value}]`)!.disabled = on !== true;
+  }
+  if (pointSelect.selectedOptions[0]?.disabled) {
+    pointSelect.value = 'cable';
+    point = 'cable';
+  }
   lineInput.max = String(standard().activeRows - 1);
   const { aspect } = rasterWindow(standard(), toDisplay(values).area);
   document.querySelector<HTMLElement>('.view')!.style.setProperty('--aspect', String(aspect));
   updateLine();
 }
 
-function selectTab(section: Section): void {
+function selectTab(section: string): void {
+  if (innerWidth < 900) document.querySelector('.sections')!.scrollTop = 0;
   document.querySelectorAll<HTMLElement>('[data-section]').forEach((p) =>
     p.classList.toggle('current', p.dataset.section === section));
   document.querySelectorAll<HTMLElement>('[data-tab]').forEach((t) =>
     t.setAttribute('aria-pressed', String(t.dataset.tab === section)));
 }
 document.querySelectorAll<HTMLElement>('[data-tab]').forEach((tab) =>
-  tab.addEventListener('click', () => selectTab(tab.dataset.tab as Section)));
+  tab.addEventListener('click', () => selectTab(tab.dataset.tab!)));
 
-get('reset').addEventListener('click', () => {
-  const { std, motion, fit } = values;
-  values = { ...defaults(), std: std!, motion: motion!, fit: fit! };
+function usePreset(preset: Preset): void {
+  values = applyPreset(preset, values);
   renderControls();
-  player?.update(options());
+  applyValues();
+}
+
+get('reset').addEventListener('click', () => usePreset(PRESETS[0]!));
+
+// ---- Presets and mode ----
+
+let own: Preset[] = recall<Preset[]>('presets', []);
+
+function presetCard(preset: Preset, onDelete?: () => void): HTMLElement {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const use = document.createElement('button');
+  use.type = 'button';
+  use.append(
+    Object.assign(document.createElement('strong'), { textContent: preset.name }),
+    Object.assign(document.createElement('span'), { textContent: preset.note }),
+  );
+  use.addEventListener('click', () => usePreset(preset));
+  card.append(use);
+  if (onDelete) {
+    const remove = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Delete', className: 'delete' });
+    remove.setAttribute('aria-label', `Delete ${preset.name}`);
+    remove.addEventListener('click', onDelete);
+    card.append(remove);
+  }
+  return card;
+}
+
+function renderPresets(): void {
+  get('presets').replaceChildren(...PRESETS.map((p) => presetCard(p)));
+  get('own-presets').replaceChildren(...own.map((p) => presetCard(p, () => {
+    own = own.filter((other) => other !== p);
+    remember('presets', own);
+    renderPresets();
+  })));
+}
+
+get<HTMLFormElement>('save-preset').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = get<HTMLInputElement>('preset-name');
+  const name = input.value.trim();
+  if (!name) return;
+  own = [...own.filter((p) => p.name !== name), { name, note: '', values: presetValues(values) }];
+  remember('presets', own);
+  input.value = '';
+  input.blur();
+  renderPresets();
+});
+
+function setMode(mode: string): void {
+  document.body.dataset.mode = mode;
+  remember('mode', mode);
+  const current = document.querySelector<HTMLElement>('[data-tab][aria-pressed=true]');
+  if (!current || (mode === 'studio' && 'lab' in current.dataset)) selectTab('presets');
+  selectProbe();
+}
+document.querySelectorAll<HTMLInputElement>('input[name=mode]').forEach((i) =>
+  i.addEventListener('change', () => setMode(i.value)));
+
+// ---- Export ----
+
+const exportButton = get<HTMLButtonElement>('export');
+const exportSave = get<HTMLButtonElement>('export-save');
+let abort: AbortController | undefined;
+let finished: File | undefined;
+
+exportButton.addEventListener('click', async () => {
+  if (!source || !player) return;
+  const error = get('export-error');
+  const length = Number(get<HTMLSelectElement>('export-length').value);
+  error.hidden = true;
+  exportSave.hidden = true;
+  finished = undefined;
+  if (!videoFile && !Number.isFinite(length)) {
+    error.textContent = 'A photo or a pattern has no length of its own. Choose 10 or 30 seconds.';
+    error.hidden = false;
+    return;
+  }
+  exporting = true;
+  abort = new AbortController();
+  exportButton.hidden = true;
+  get('export-progress').hidden = false;
+  get('export-status').textContent = 'Preparing…';
+  await setPlaying(false);
+  player.suspend();
+  const begin = performance.now();
+  try {
+    const blob = await exportVideo({
+      options: options(),
+      file: videoFile,
+      source,
+      tone: sound.tone,
+      length,
+      width: Number(get<HTMLSelectElement>('export-size').value),
+      signal: abort.signal,
+      onProgress(done, total) {
+        get<HTMLProgressElement>('export-bar').value = done / total;
+        const left = ((performance.now() - begin) / 1000 / done) * (total - done);
+        const time = left >= 90 ? `${Math.round(left / 60)} min` : `${Math.ceil(left)} s`;
+        get('export-status').textContent = `${Math.floor((100 * done) / total)} %, about ${time} left`;
+      },
+    });
+    const name = (videoFile?.name.replace(/\.[^.]*$/, '') ?? pattern ?? 'picture').replace(/[^\p{L}\p{N}._ -]/gu, '');
+    finished = new File([blob], `${name}-${standard().name.toLowerCase()}.mp4`, { type: 'video/mp4' });
+    exportSave.textContent = `Save video (${(blob.size / 1e6).toFixed(1)} MB)`;
+    exportSave.hidden = false;
+  } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'AbortError')) {
+      error.textContent = `The export failed. ${e instanceof Error ? e.message : String(e)}`;
+      error.hidden = false;
+    }
+  }
+  exporting = false;
+  get('export-progress').hidden = true;
+  exportButton.hidden = false;
+  await player.resume();
+});
+get('export-cancel').addEventListener('click', () => abort?.abort());
+
+exportSave.addEventListener('click', async () => {
+  if (!finished) return;
+  // On phones the share sheet offers "Save Video"; elsewhere a download is simpler.
+  const phone = matchMedia('(pointer: coarse)').matches;
+  if (phone && navigator.canShare?.({ files: [finished] })) {
+    try {
+      await navigator.share({ files: [finished] });
+      return;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(finished);
+  Object.assign(document.createElement('a'), { href: url, download: finished.name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 });
 
 // ---- Probes ----
@@ -295,8 +486,9 @@ function updateLine(): void {
 }
 
 function selectProbe(): void {
-  probe = document.querySelector<HTMLInputElement>('input[name=probe]:checked')!.value as Probe;
-  point = document.querySelector<HTMLInputElement>('input[name=point]:checked')!.value as ProbePoint;
+  const chosen = document.querySelector<HTMLInputElement>('input[name=probe]:checked')!.value as Probe;
+  probe = document.body.dataset.mode === 'studio' ? 'none' : chosen;
+  point = pointSelect.value as ProbePoint;
   probePanel.hidden = probe === 'none';
   probePanel.dataset.probe = probe;
   document.querySelector('.view')!.classList.toggle('probing', probe !== 'none');
@@ -305,7 +497,8 @@ function selectProbe(): void {
   updateLine();
   player?.refresh();
 }
-document.querySelectorAll('input[name=probe], input[name=point]').forEach((i) => i.addEventListener('change', selectProbe));
+document.querySelectorAll('input[name=probe]').forEach((i) => i.addEventListener('change', selectProbe));
+pointSelect.addEventListener('change', selectProbe);
 lineInput.addEventListener('input', () => {
   updateLine();
   player?.refresh();
@@ -324,14 +517,28 @@ const rowLine = (std: Standard, row: number) =>
 async function readProbe(chain: Chain): Promise<void> {
   const { std } = chain;
   const period = Math.ceil(std.samplesPerFrame / std.lines);
+  const at = point;
   if (probe === 'line') {
     const start = lineStart(std, rowLine(std, Math.min(lineInput.valueAsNumber, std.activeRows - 1)));
-    const [line] = await chain.readSignal(point, [{ start, length: period }]);
-    if (chain.std === standard()) drawLine(probeCanvas, std, line!, point === 'decoder');
+    const [line] = await chain.readSignal(at, [{ start, length: period }]);
+    if (at === 'antenna') drawCarrier(probeCanvas, std, line!);
+    else drawLine(probeCanvas, std, line!, at === 'decoder');
   } else if (probe === 'spectrum') {
-    const [part] = await chain.readSignal(point, [{ start: lineStart(std, 60), length: 65_536 }]);
-    const signal = point === 'decoder' ? part!.filter((_, i) => i % 4 === 0) : part!;
-    drawSpectrum(probeCanvas, std, spectrum(signal));
+    const [part] = await chain.readSignal(at, [{ start: lineStart(std, 60), length: 65_536 }]);
+    const half = std.sampleRate / 2e6;
+    const color = std.subcarrier / 1e6;
+    if (at === 'antenna') {
+      const tone = std.name === 'PAL' ? Number(values.palSound) : 4.5;
+      drawSpectrum(probeCanvas, complexSpectrum(part!), {
+        from: -half, to: half, min: -2, max: Math.min(8, half),
+        marks: [{ mhz: 0, name: 'vision' }, { mhz: color, name: 'colour' }, { mhz: tone, name: 'sound' }],
+      });
+    } else {
+      const signal = at === 'decoder' ? part!.filter((_, i) => i % 4 === 0) : part!;
+      drawSpectrum(probeCanvas, spectrum(signal), {
+        from: 0, to: half, min: 0, max: Math.min(8, half), marks: [{ mhz: color, name: 'subcarrier' }],
+      });
+    }
   } else if (probe === 'vectors') {
     const step = Math.floor(std.activeRows / 24);
     const ranges = Array.from({ length: 24 }, (_, i) => ({
@@ -375,15 +582,21 @@ function onFrame(chain: Chain): void {
 
 async function start(): Promise<void> {
   renderControls();
-  selectTab('impairments');
+  renderPresets();
   if (innerWidth < 900) document.querySelector<HTMLInputElement>('input[name=probe][value=none]')!.checked = true;
-  selectProbe();
+  const mode = recall<string>('mode', 'lab') === 'studio' ? 'studio' : 'lab';
+  document.querySelector<HTMLInputElement>(`input[name=mode][value=${mode}]`)!.checked = true;
+  selectTab('presets');
+  setMode(mode);
+  void setSound(false);
   if (!navigator.gpu) {
     say('This browser has no WebGPU. Use Safari on iOS 26 or newer, or a current desktop Chrome or Edge.');
     return;
   }
   try {
     player = new Player(screen, options());
+    player.sound = sound;
+    sound.tone = values['tone.on'] === true;
     player.onFrame = onFrame;
     player.onError = say;
     usePattern('bars');
@@ -394,3 +607,7 @@ async function start(): Promise<void> {
   }
 }
 void start();
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {}); // the app also works without it
+}

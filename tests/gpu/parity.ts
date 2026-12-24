@@ -7,12 +7,14 @@ import { encodeFrame } from '../../src/signal/encode';
 import { impair } from '../../src/signal/impair';
 import { SOURCE_WIDTH, colorBars, makePicture } from '../../src/signal/picture';
 import type { Picture } from '../../src/signal/picture';
-import { DECODER_DEFAULTS, ENCODER_DEFAULTS, NO_IMPAIRMENT, noiseFromSnr } from '../../src/signal/settings';
+import { CHANNEL_DEFAULTS, DECODER_DEFAULTS, ENCODER_DEFAULTS, NO_IMPAIRMENT, TAPE_DEFAULTS, noiseFromSnr } from '../../src/signal/settings';
 import type { DecoderSettings, ImpairmentSettings } from '../../src/signal/settings';
 import { NTSC, PAL } from '../../src/signal/standards';
 import type { Standard } from '../../src/signal/standards';
 import { FREE_RUNNING, findSync } from '../../src/signal/sync';
 import { rasterWindow } from '../../src/signal/window';
+import { runStages } from './stages';
+import type { StageResult } from './stages';
 import { toCanvas } from '../../src/app/source';
 
 interface Result { name: string; errors: Record<string, number>; finite: boolean; image: string }
@@ -54,7 +56,9 @@ async function readPicture(device: GPUDevice, texture: GPUTexture): Promise<Pict
 
 /** Checks the drawing options on a grey picture, where the expected values are simple. */
 async function checkDisplay(device: GPUDevice, std: Standard): Promise<Result> {
-  const settings: ChainSettings = { encoder: ENCODER_DEFAULTS, impairments: NO_IMPAIRMENT, decoder: DECODER_DEFAULTS };
+  const settings: ChainSettings = {
+    encoder: ENCODER_DEFAULTS, tape: TAPE_DEFAULTS, impairments: NO_IMPAIRMENT, channel: CHANNEL_DEFAULTS, decoder: DECODER_DEFAULTS,
+  };
   const chain = await createChain(device, std, 'rgba8unorm', settings);
   const level = 128 / 255;
   const canvas = toCanvas(makePicture(SOURCE_WIDTH, std.activeRows, () => [level, level, level]));
@@ -115,7 +119,7 @@ async function checkDisplay(device: GPUDevice, std: Standard): Promise<Result> {
   return { name: `${std.name} display`, errors, finite: true, image: full.image };
 }
 
-async function run(): Promise<Result[]> {
+async function run(): Promise<{ results: Result[]; stages: StageResult[] }> {
   const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter!.requestDevice();
   const problems: string[] = [];
@@ -124,6 +128,8 @@ async function run(): Promise<Result[]> {
   for (const [name, std, impairments, decoder] of cases) {
     const settings: ChainSettings = {
       encoder: ENCODER_DEFAULTS,
+      tape: TAPE_DEFAULTS,
+      channel: CHANNEL_DEFAULTS,
       impairments: { ...NO_IMPAIRMENT, ...impairments },
       decoder: { ...DECODER_DEFAULTS, ...decoder },
     };
@@ -145,7 +151,7 @@ async function run(): Promise<Result[]> {
     chain.process(frame, settings);
     const all = [{ start: 0, length: std.samplesPerFrame }];
     const [gpuEncoded] = await chain.readSignal('encoder', all);
-    const [gpuReceived] = await chain.readSignal('channel', all);
+    const [gpuReceived] = await chain.readSignal('receiver', all);
     const [gpuComponents] = await chain.readSignal('decoder', all);
     const gpuTiming = await chain.readTiming();
     const target = device.createTexture({
@@ -174,8 +180,9 @@ async function run(): Promise<Result[]> {
     chain.destroy();
   }
   for (const std of [PAL, NTSC]) results.push(await checkDisplay(device, std));
+  const stages = await runStages(device, readPicture);
   if (problems.length) throw new Error(problems.join('\n'));
-  return results;
+  return { results, stages };
 }
 
 Object.assign(window, { parity: run() });

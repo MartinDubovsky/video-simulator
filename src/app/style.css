@@ -246,13 +246,23 @@ main {
   outline-offset: -2px;
 }
 
-.segments.small {
-  margin-top: 4px;
+.point-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.85rem;
 }
 
-.segments.small span {
-  min-height: 30px;
-  font-size: 0.78rem;
+select {
+  min-height: 34px;
+  flex: 1;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
 }
 
 /* Settings */
@@ -268,28 +278,46 @@ main {
 nav {
   display: flex;
   flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--line);
 }
 
 nav button {
-  flex: 1 1 auto;
-  padding: 0 0.25rem;
+  flex: 1 0 auto;
+  padding: 0 0.7rem;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: none;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.9rem;
+}
+
+/* A dot marks stages that are switched on */
+nav button.active i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+
+.mode {
+  margin-top: 14px;
+}
+
+[data-mode='studio'] [data-lab],
+[data-mode='studio'] .probe,
+[data-mode='studio'] #line-marker {
+  display: none !important;
 }
 
 nav button[aria-pressed='true'] {
   border-bottom-color: var(--accent);
   color: var(--text);
-}
-
-#active-count {
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
 }
 
 .sections {
@@ -350,6 +378,109 @@ nav button[aria-pressed='true'] {
 .patterns button {
   flex: 1 1 auto;
   font-size: 0.9rem;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+}
+
+.card button:first-child {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.55rem 0.8rem;
+  text-align: left;
+}
+
+.card span {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.25;
+}
+
+.card .delete {
+  min-height: 36px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.own-title {
+  margin-top: 20px;
+  font-size: 1rem;
+}
+
+#save-preset {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+#save-preset input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.field span {
+  width: 4rem;
+}
+
+.field select {
+  min-height: 44px;
+}
+
+.primary {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 14px;
+  border: 0;
+  background: var(--accent);
+  color: var(--ground);
+  font-weight: 600;
+}
+
+#export-progress {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
+}
+
+.error {
+  margin-top: 10px;
+  color: #ff9b85;
+}
+
+[data-section='export'] .note {
+  margin-top: 14px;
 }
 
 .block {

@@ -33,6 +33,43 @@ export interface ImpairmentSettings {
   bandwidth: number;
 }
 
+/** Recording on VHS tape. */
+export interface TapeSettings {
+  on: boolean;
+  /** SP, LP and EP (SLP): slower tape, longer recording, worse quality. */
+  speed: 'SP' | 'LP' | 'EP';
+  /** How many times the tape was copied, 1 = first recording. */
+  generations: number;
+  /** 0 = new tape, 1 = worn out: noise and dropouts. */
+  wear: number;
+  /** 0 = the heads follow the track, 1 = far off. */
+  tracking: number;
+  /** Typical timing error in seconds. */
+  timebase: number;
+  /** Replace dropouts with the line before. */
+  dropoutCompensation: boolean;
+  audio: 'linear' | 'hifi';
+  seed: number;
+}
+
+/** Transmission over the air. */
+export interface ChannelSettings {
+  on: boolean;
+  /** Distance of the PAL sound carrier from vision: 5.5 MHz (B/G), 6 MHz (I) or 6.5 MHz (D/K). */
+  palSound: number;
+  /** Carrier-to-noise ratio in dB, in 5 MHz. */
+  carrierToNoise: number;
+  /** Reflection on the way: delay in seconds, strength, phase in degrees and drift in turns per second. */
+  echoDelay: number;
+  echoGain: number;
+  echoPhase: number;
+  echoDrift: number;
+  /** Tuning error in Hz. */
+  tuning: number;
+  detector: 'synchronous' | 'envelope';
+  seed: number;
+}
+
 export interface DecoderSettings {
   separation: 'notch' | 'comb';
   palMode: 'simple' | 'delay-line';
@@ -67,6 +104,16 @@ export const NO_IMPAIRMENT: ImpairmentSettings = {
   humLevel: 0,
   noise: 0,
   bandwidth: 0,
+};
+
+export const TAPE_DEFAULTS: TapeSettings = {
+  on: false, speed: 'SP', generations: 1, wear: 0.2, tracking: 0, timebase: 100e-9,
+  dropoutCompensation: true, audio: 'linear', seed: 1,
+};
+
+export const CHANNEL_DEFAULTS: ChannelSettings = {
+  on: false, palSound: 5.5e6, carrierToNoise: 45, echoDelay: 1.5e-6, echoGain: 0, echoPhase: 0, echoDrift: 0,
+  tuning: 0, detector: 'synchronous', seed: 1,
 };
 
 export const DECODER_DEFAULTS: DecoderSettings = {

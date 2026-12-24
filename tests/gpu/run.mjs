@@ -12,6 +12,21 @@ const LIMITS = {
   energy: 0.03, gaps: 0.12, flat: 0.05, interlaceShift: 0, steadyShift: 0, moire: 0.02,
 };
 
+/** Largest colour error and noise, smallest sound quality in dB, per case. Damaged cases have their opposite limits. */
+const STAGES = {
+  'PAL tape, perfect': (r) => r.color < 0.04 && r.noise < 0.03,
+  'NTSC tape, perfect': (r) => r.color < 0.04 && r.noise < 0.035,
+  'PAL tape, normal': (r) => r.color < 0.05 && r.noise < 0.05,
+  'PAL tape, EP, 3 copies': (r) => r.noise > 0.06,
+  'PAL air, strong': (r) => r.color < 0.03 && r.noise < 0.03 && r.sound > 45,
+  'PAL D-K air, strong': (r) => r.color < 0.03 && r.sound > 45,
+  'NTSC air, strong': (r) => r.color < 0.03 && r.sound > 45,
+  'PAL air, envelope detector': (r) => r.color > 0.05 && r.sound > 45,
+  'PAL air, 25 dB': (r) => r.noise > 0.05 && r.sound > 40,
+  'PAL air, 6 dB': (r) => r.noise > 0.3 && r.sound < 30,
+  'PAL air, tuned 800 kHz high': (r) => r.sound < 25,
+};
+
 const server = await createServer({ server: { port: 0 }, logLevel: 'error' });
 await server.listen();
 const browser = await chromium.launch({
@@ -25,7 +40,8 @@ try {
   page.on('console', (m) => console.log(m.text()));
   await page.goto(`${server.resolvedUrls.local[0]}tests/gpu/index.html`);
   await page.waitForFunction(() => 'parity' in window);
-  const results = await page.evaluate(() => window.parity);
+  page.setDefaultTimeout(0);
+  const { results, stages } = await page.evaluate(() => window.parity);
   mkdirSync('test-output', { recursive: true });
   for (const { name, errors, finite, image } of results) {
     // With sync gone, tiny rounding differences decide where lines tear. Only finiteness counts then.
@@ -35,6 +51,12 @@ try {
     failed ||= !ok;
     const list = Object.entries(errors).map(([key, v]) => `${key} ${v.toFixed(5)}`).join(', ');
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${compare ? list : `finite: ${finite}`}`);
+    writeFileSync(`test-output/${name.replace(/\W+/g, '-')}.png`, Buffer.from(image.split(',')[1], 'base64'));
+  }
+  for (const { name, color, noise, sound, image } of stages) {
+    const ok = STAGES[name]?.({ color, noise, sound }) ?? true;
+    failed ||= !ok;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: colour error ${color.toFixed(3)}, noise ${noise.toFixed(3)}${sound === undefined ? '' : `, sound ${sound.toFixed(1)} dB`}`);
     writeFileSync(`test-output/${name.replace(/\W+/g, '-')}.png`, Buffer.from(image.split(',')[1], 'base64'));
   }
 } finally {

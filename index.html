@@ -5,7 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#15171a" />
     <title>Video Simulator</title>
-    <link rel="icon" href="data:," />
+    <meta name="description" content="Turns video into a real PAL or NTSC signal, damages it and decodes it again." />
+    <meta name="apple-mobile-web-app-title" content="Video Sim" />
+    <link rel="icon" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
   </head>
   <body>
     <main>
@@ -19,7 +23,7 @@
         <div class="transport">
           <button id="play" type="button">Pause</button>
           <button id="compare" type="button" aria-pressed="false">Original</button>
-          <button id="mute" type="button" hidden>Sound on</button>
+          <button id="mute" type="button" aria-pressed="false">Sound</button>
           <span id="readout"></span>
         </div>
         <div class="probe">
@@ -36,27 +40,52 @@
               <input id="probe-line" type="range" min="0" max="575" value="200" />
             </label>
           </div>
-          <div id="points" class="segments small" role="radiogroup" aria-label="Probe point">
-            <label><input type="radio" name="point" value="encoder" /><span>After encoder</span></label>
-            <label><input type="radio" name="point" value="channel" checked /><span>After impairments</span></label>
-            <label><input type="radio" name="point" value="decoder" /><span>Decoded</span></label>
-          </div>
+          <label id="points" class="point-select">
+            <span>Measured</span>
+            <select id="point">
+              <option value="encoder">after the encoder</option>
+              <option value="tape">after the tape</option>
+              <option value="cable" selected>after the impairments</option>
+              <option value="antenna">at the antenna</option>
+              <option value="receiver">after the tuner</option>
+              <option value="decoder">after the decoder</option>
+            </select>
+          </label>
         </div>
       </div>
 
       <div class="panel">
         <nav aria-label="Settings">
+          <button type="button" data-tab="presets">Presets</button>
           <button type="button" data-tab="source">Source</button>
-          <button type="button" data-tab="encoder">Encoder</button>
-          <button type="button" data-tab="impairments">Impairments <span id="active-count"></span></button>
-          <button type="button" data-tab="decoder">Decoder</button>
+          <button type="button" data-tab="encoder" data-lab>Encoder</button>
+          <button type="button" data-tab="tape" data-lab>VHS<i></i></button>
+          <button type="button" data-tab="impairments" data-lab>Impairments<i></i></button>
+          <button type="button" data-tab="channel" data-lab>TV channel<i></i></button>
+          <button type="button" data-tab="decoder" data-lab>Decoder</button>
           <button type="button" data-tab="display">Display</button>
+          <button type="button" data-tab="export">Export</button>
         </nav>
         <div class="sections">
+          <div data-section="presets">
+            <h2>Presets</h2>
+            <div class="segments mode" role="radiogroup" aria-label="Mode">
+              <label><input type="radio" name="mode" value="studio" /><span>Studio</span></label>
+              <label><input type="radio" name="mode" value="lab" /><span>Lab</span></label>
+            </div>
+            <p class="note">Studio shows only what you need for a look. Lab opens every stage of the signal and the probes.</p>
+            <div id="presets" class="cards"></div>
+            <h3 class="own-title">Your presets</h3>
+            <div id="own-presets" class="cards"></div>
+            <form id="save-preset">
+              <input id="preset-name" type="text" maxlength="40" placeholder="Name of the current look" aria-label="Preset name" required />
+              <button type="submit">Save</button>
+            </form>
+          </div>
           <div data-section="source">
             <h2>Source</h2>
             <label class="open">Open a video or photo<input id="file" type="file" accept="video/*,image/*" /></label>
-            <p class="note">It stays on this device. Sound is not simulated yet and plays as it is.</p>
+            <p class="note">It stays on this device.</p>
             <div class="patterns">
               <button type="button" data-pattern="bars">Colour bars</button>
               <button type="button" data-pattern="sweep">Frequency sweep</button>
@@ -64,17 +93,45 @@
             </div>
             <div class="blocks"></div>
           </div>
-          <div data-section="encoder"><h2>Encoder</h2><div class="blocks"></div></div>
-          <div data-section="impairments"><h2>Impairments</h2><div class="blocks"></div></div>
-          <div data-section="decoder"><h2>Decoder</h2><div class="blocks"></div></div>
+          <div data-section="encoder" data-lab><h2>Encoder</h2><div class="blocks"></div></div>
+          <div data-section="tape" data-lab><h2>VHS</h2><div class="blocks"></div></div>
+          <div data-section="impairments" data-lab><h2>Impairments</h2><div class="blocks"></div></div>
+          <div data-section="channel" data-lab><h2>TV channel</h2><div class="blocks"></div></div>
+          <div data-section="decoder" data-lab><h2>Decoder</h2><div class="blocks"></div></div>
           <div data-section="display"><h2>Display</h2><div class="blocks"></div></div>
+          <div data-section="export">
+            <h2>Export</h2>
+            <p class="note">Writes an MP4 with the current settings and simulated sound. Every frame is computed, so it can take longer than the video. Keep the page open.</p>
+            <label class="field"><span>Length</span>
+              <select id="export-length">
+                <option value="10">First 10 seconds</option>
+                <option value="30">First 30 seconds</option>
+                <option value="Infinity">Whole video</option>
+              </select>
+            </label>
+            <label class="field"><span>Size</span>
+              <select id="export-size">
+                <option value="960">Small, 960 pixels wide</option>
+                <option value="1408" selected>Medium, 1408 pixels wide</option>
+                <option value="1920">Large, 1920 pixels wide</option>
+              </select>
+            </label>
+            <button id="export" class="primary" type="button">Export video</button>
+            <div id="export-progress" hidden>
+              <progress id="export-bar" max="1" value="0"></progress>
+              <span id="export-status" role="status"></span>
+              <button id="export-cancel" type="button">Cancel</button>
+            </div>
+            <button id="export-save" class="primary" type="button" hidden>Save video</button>
+            <p id="export-error" class="error" role="alert" hidden></p>
+          </div>
           <p class="footer">
             <button id="reset" type="button">Reset all settings</button>
             <a href="./speed-test.html">Speed test</a>
           </p>
         </div>
       </div>
-      <video id="video" playsinline loop aria-hidden="true"></video>
+      <video id="video" playsinline loop muted aria-hidden="true"></video>
     </main>
     <script type="module" src="/src/app/main.ts"></script>
   </body>
