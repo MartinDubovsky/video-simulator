@@ -158,11 +158,11 @@ fn settle() {
   }
   t.gain = select(1.0, clamp(-p.syncLevel / syncDepth, 0.25, 4.0), p.agc == 1u);
 
-  var level = t.lines[0].porch;
+  var level = blank;
   var sum = vec2f(0);
   var alternating = vec2f(0);
   for (var l = 0u; l < p.lines; l++) {
-    level += (t.lines[l].porch - level) / 2.0;
+    if (t.lines[l].depth > t.enough) { level += (t.lines[l].porch - level) / 2.0; }
     t.lines[l].black = select(0.0, level, p.clampBlack == 1u);
     let burst = vec2f(t.lines[l].burstU, t.lines[l].burstV);
     sum += burst;

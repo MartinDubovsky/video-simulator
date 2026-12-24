@@ -5,7 +5,8 @@ import { drawLine, drawSpectrum, drawVectors } from '../probes/draw';
 import { colorBars, frequencySweep, zonePlate } from '../signal/picture';
 import { NTSC, PAL, lineStart } from '../signal/standards';
 import type { Standard } from '../signal/standards';
-import { BLOCKS, defaults, toSettings } from './controls';
+import { rasterWindow } from '../signal/window';
+import { BLOCKS, defaults, toDisplay, toSettings } from './controls';
 import type { Block, Control, Section, Values } from './controls';
 import { Player } from './player';
 import type { PlayerOptions } from './player';
@@ -44,6 +45,7 @@ const options = (): PlayerOptions => ({
   settings: toSettings(values, standard()),
   motion: values.motion === 'video' ? 'video' : 'film',
   fit: values.fit === 'letterbox' ? 'letterbox' : 'crop',
+  display: toDisplay(values),
 });
 
 function say(text: string): void {
@@ -165,6 +167,12 @@ function change(id: string, value: Values[string]): void {
 }
 
 function renderControl(c: Control): HTMLElement {
+  const element = buildControl(c);
+  element.dataset.control = c.id;
+  return element;
+}
+
+function buildControl(c: Control): HTMLElement {
   if (c.kind === 'choice') {
     const box = document.createElement('div');
     box.className = 'segments';
@@ -242,15 +250,21 @@ function renderControls(): void {
 }
 
 function updateVisibility(): void {
+  const applies = ({ when }: Block | Control) => !when || values[when[0]] === when[1];
   for (const block of BLOCKS) {
     const element = document.querySelector<HTMLElement>(`[data-block="${block.id}"]`)!;
-    element.hidden = block.only !== undefined && block.only !== standard().name;
+    element.hidden = !applies(block);
+    for (const c of block.controls) {
+      element.querySelector<HTMLElement>(`[data-control="${c.id}"]`)!.hidden = !applies(c);
+    }
     const controls = element.querySelector<HTMLElement>('.block-controls');
     if (controls && block.on !== undefined) controls.hidden = values[`${block.id}.on`] !== true;
   }
   const active = BLOCKS.filter((b) => b.section === 'impairments' && values[`${b.id}.on`] === true).length;
   get('active-count').textContent = active ? String(active) : '';
   lineInput.max = String(standard().activeRows - 1);
+  const { aspect } = rasterWindow(standard(), toDisplay(values).area);
+  document.querySelector<HTMLElement>('.view')!.style.setProperty('--aspect', String(aspect));
   updateLine();
 }
 
@@ -275,8 +289,9 @@ get('reset').addEventListener('click', () => {
 function updateLine(): void {
   const row = Math.min(lineInput.valueAsNumber, standard().activeRows - 1);
   lineOutput.textContent = String(row);
-  lineMarker.style.top = `${((row + 0.5) / standard().activeRows) * 100}%`;
-  lineMarker.hidden = probe !== 'line';
+  const { row0, row1 } = rasterWindow(standard(), toDisplay(values).area);
+  lineMarker.style.top = `${((row + 0.5 - row0) / (row1 - row0)) * 100}%`;
+  lineMarker.hidden = probe !== 'line' || row < row0 || row >= row1;
 }
 
 function selectProbe(): void {

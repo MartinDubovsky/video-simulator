@@ -1,16 +1,19 @@
+import type { DisplaySettings } from '../gpu/chain';
 import type { ChainSettings } from '../gpu/params';
 import { DECODER_DEFAULTS, NO_IMPAIRMENT, noiseFromSnr } from '../signal/settings';
 import type { Standard } from '../signal/standards';
 
 export type Value = number | string | boolean;
 export type Values = Record<string, Value>;
-export type Section = 'source' | 'encoder' | 'impairments' | 'decoder';
+export type Section = 'source' | 'encoder' | 'impairments' | 'decoder' | 'display';
+
+/** Shown only while another setting has this value. */
+type When = readonly [id: string, value: Value];
 
 interface Common {
   id: string;
   label: string;
-  /** Only shown for this standard. */
-  only?: 'PAL' | 'NTSC';
+  when?: When;
 }
 export interface Range extends Common {
   kind: 'range';
@@ -34,7 +37,7 @@ export interface Block {
   title: string;
   help: string;
   on?: boolean;
-  only?: 'PAL' | 'NTSC';
+  when?: When;
   controls: readonly Control[];
 }
 
@@ -136,12 +139,12 @@ export const BLOCKS: readonly Block[] = [
     controls: [choice('separation', 'Filter', 'notch', ['notch', 'Notch'], ['comb', 'Comb'])],
   },
   {
-    section: 'decoder', id: 'pal', title: 'PAL decoder', only: 'PAL',
+    section: 'decoder', id: 'pal', title: 'PAL decoder', when: ['std', 'PAL'],
     help: 'The delay line averages colour with the previous line and cancels phase errors. Without it they show as Hanover bars.',
     controls: [choice('palMode', 'Type', 'delay-line', ['delay-line', 'Delay line'], ['simple', 'Simple'])],
   },
   {
-    section: 'decoder', id: 'tint', title: 'Tint', only: 'NTSC',
+    section: 'decoder', id: 'tint', title: 'Tint', when: ['std', 'NTSC'],
     help: 'The knob that NTSC sets needed: turns all hues by the same angle to undo a phase error.',
     controls: [range('hue', 'Tint', 0, -90, 90, 1, '°')],
   },
@@ -169,6 +172,25 @@ export const BLOCKS: readonly Block[] = [
       range('roll', 'Roll when sync is lost', DECODER_DEFAULTS.roll, -30, 30, 1, 'lines/frame'),
     ],
   },
+  {
+    section: 'display', id: 'area', title: 'Visible area',
+    help: 'TV sets hide the picture’s edges behind their frame. Full signal shows everything the beam scans: blanking, sync pulses and colour burst.',
+    controls: [choice('area', 'Area', 'picture', ['cropped', 'Like a TV'], ['picture', 'Picture'], ['full', 'Full signal'])],
+  },
+  {
+    section: 'display', id: 'reveal', title: 'Brighten blanking', on: true, when: ['area', 'full'],
+    help: 'Lifts only the area outside the picture. Blanking turns grey and the sync pulses, which are blacker than black, stay black.',
+    controls: [],
+  },
+  {
+    section: 'display', id: 'scan', title: 'Scanlines', on: false,
+    help: 'Draws every line as the soft stripe of an electron beam, wider where it is brighter. Clearest with a large picture.',
+    controls: [
+      range('scanStrength', 'Strength', 80, 0, 100, 1, '%'),
+      choice('scanMode', 'Movement', 'steady', ['steady', 'Steady'], ['interlaced', 'Interlaced']),
+      { ...range('afterglow', 'Afterglow of the previous field', 35, 0, 100, 1, '%'), when: ['scanMode', 'interlaced'] },
+    ],
+  },
 ];
 
 /** Default of every control, and of every block switch under `<block>.on`. */
@@ -179,6 +201,16 @@ export function defaults(): Values {
     for (const c of block.controls) values[c.id] = c.value;
   }
   return values;
+}
+
+export function toDisplay(v: Values): DisplaySettings {
+  return {
+    area: v.area === 'full' || v.area === 'cropped' ? v.area : 'picture',
+    reveal: v['reveal.on'] === true,
+    scan: v['scan.on'] !== true ? 'off' : v.scanMode === 'interlaced' ? 'interlaced' : 'steady',
+    strength: Number(v.scanStrength) / 100,
+    afterglow: Number(v.afterglow) / 100,
+  };
 }
 
 /** Turns what the user sees into what the signal chain needs. */

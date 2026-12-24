@@ -8,6 +8,7 @@ Turns a video into a real PAL or NTSC signal, lets you damage it, and decodes it
 - Adds noise, bandwidth limits, reflections, interference, hum, phase errors, sync clipping and jitter.
 - Decodes the result with its own sync, colour reference and luma/chroma separation, so tearing, rolling, dot crawl and false colour arise by themselves.
 - Shows the signal at three points as a line, a spectrum or a vectorscope.
+- Can show the whole scanned frame with blanking and sync, and simulates CRT scanlines.
 
 - [Design](docs/superpowers/specs/2026-12-24-analog-simulator-design.md)
 - [Plan for step 1](docs/superpowers/plans/2026-12-24-step-1-composite.md)

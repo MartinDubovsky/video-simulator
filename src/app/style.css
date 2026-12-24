@@ -73,19 +73,20 @@ main {
 /* Picture and probe */
 
 .view {
+  --aspect: calc(4 / 3);
   flex: none;
 }
 
 .picture {
   position: relative;
-  width: min(100%, 45dvh * 4 / 3);
+  width: min(100%, 45dvh * var(--aspect));
   margin: 0 auto;
 }
 
 #screen {
   display: block;
   width: 100%;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: var(--aspect);
   background: #000;
   touch-action: none;
   user-select: none;
@@ -188,7 +189,7 @@ main {
 /* With a probe on, a phone needs the height for the settings. */
 @media (max-width: 899px) and (orientation: portrait) {
   .probing .picture {
-    width: min(100%, 31dvh * 4 / 3);
+    width: min(100%, 31dvh * var(--aspect));
   }
 
   .probing #probe {
@@ -272,13 +273,13 @@ nav {
 
 nav button {
   flex: 1 1 auto;
-  padding: 0 0.4rem;
+  padding: 0 0.25rem;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: none;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
 }
 
 nav button[aria-pressed='true'] {
@@ -462,7 +463,7 @@ input[type='range'] {
   }
 
   .picture {
-    width: min(100%, (100dvh - 340px) * 4 / 3);
+    width: min(100%, (100dvh - 340px) * var(--aspect));
   }
 
   .transport,
@@ -517,7 +518,7 @@ input[type='range'] {
   }
 
   .picture {
-    width: min(100%, (100dvh - 52px) * 4 / 3);
+    width: min(100%, (100dvh - 52px) * var(--aspect));
   }
 
   .probe {

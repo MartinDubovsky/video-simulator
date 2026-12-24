@@ -1,8 +1,9 @@
 import { createChain } from '../gpu/chain';
-import type { Chain, View } from '../gpu/chain';
+import type { Chain, DisplaySettings, View } from '../gpu/chain';
 import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
+import { rasterWindow } from '../signal/window';
 import { planField } from './clock';
 import { drawFitted } from './source';
 import type { FitMode, Source } from './source';
@@ -12,11 +13,14 @@ export interface PlayerOptions {
   settings: ChainSettings;
   motion: 'film' | 'video';
   fit: FitMode;
+  display: DisplaySettings;
 }
 
 /** At most this many frames may wait for the GPU; further ones are dropped. */
 const MAX_PENDING = 2;
 const MAX_RESTARTS = 3;
+/** Limits the work on very large screens. */
+const MAX_WIDTH = 2560;
 
 /** Feeds the signal chain in step with the TV field rate and shows its output. */
 export class Player {
@@ -41,10 +45,18 @@ export class Player {
   private processed = -1;
   private pending = 0;
   private lastView: View = 'woven';
+  /** Size of the canvas on screen, in device pixels. */
+  private screenSize = { width: 0, height: 0 };
 
   constructor(private readonly canvas: HTMLCanvasElement, private options: PlayerOptions) {
     this.context = canvas.getContext('webgpu') as GPUCanvasContext;
     this.stage = document.createElement('canvas').getContext('2d')!;
+    new ResizeObserver(([entry]) => {
+      const { width, height } = entry!.contentRect;
+      const scale = window.devicePixelRatio || 1;
+      this.screenSize = { width: Math.round(width * scale), height: Math.round(height * scale) };
+      if (this.chain && this.processed >= 0) this.show(this.lastView);
+    }).observe(canvas);
   }
 
   async start(): Promise<void> {
@@ -87,7 +99,7 @@ export class Player {
 
   setComparing(on: boolean): void {
     this.comparing = on;
-    if (this.chain) this.show(this.lastView);
+    if (this.chain && this.processed >= 0) this.show(this.lastView);
   }
 
   private async openDevice(): Promise<void> {
@@ -122,8 +134,6 @@ export class Player {
       const chain = await createChain(device, std, this.format, settings);
       if (device !== this.device) return;
       this.chain?.destroy();
-      this.canvas.width = SOURCE_WIDTH;
-      this.canvas.height = std.activeRows;
       this.stage.canvas.width = SOURCE_WIDTH;
       this.stage.canvas.height = std.activeRows;
       this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
@@ -147,7 +157,25 @@ export class Player {
 
   private show(view: View): void {
     this.lastView = view;
-    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? 'original' : view);
+    const { width, height } = this.outputSize();
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+    }
+    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? 'original' : view, this.options.display);
+  }
+
+  /** Scanlines need the real pixels of the screen. Otherwise one pixel per row is enough. */
+  private outputSize(): { width: number; height: number } {
+    const { display } = this.options;
+    const { std } = this.chain!;
+    const { width, height } = this.screenSize;
+    if (display.scan !== 'off' && width > 0 && height > 0) {
+      const scale = Math.min(1, MAX_WIDTH / width);
+      return { width: Math.round(width * scale), height: Math.round(height * scale) };
+    }
+    const w = rasterWindow(std, display.area);
+    return { width: Math.round(SOURCE_WIDTH * (w.x1 - w.x0)), height: w.row1 - w.row0 };
   }
 
   private process(frame: number): void {
@@ -171,7 +199,7 @@ export class Player {
       this.capture(0);
       this.capture(1);
       this.process(Math.max(this.processed, 0));
-      this.show('woven');
+      this.show(this.options.display.scan === 'off' ? 'woven' : 'first-field');
       return;
     }
 
@@ -179,7 +207,9 @@ export class Player {
     if (field === this.field || field < 0) return;
     this.field = field;
     this.dirty = false;
-    const plan = planField(field, this.options.motion, this.captured, this.processed);
+    const plan = planField(
+      field, this.options.motion, this.captured, this.processed, this.options.display.scan,
+    );
     if (plan.captureFirst) {
       this.capture(0);
       this.captured = plan.frame;

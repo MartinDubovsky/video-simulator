@@ -40,6 +40,18 @@ describe('field clock', () => {
   it('shows the video fields of one frame in order', () => {
     expect(run('video', [0, 1, 2, 3]).map((p) => p.view)).toEqual(['keep', 'first-field', 'second-field', 'first-field']);
   });
+  it('draws both fields of a film frame only for interlaced scanlines', () => {
+    const views = (scan: 'steady' | 'interlaced') => {
+      let processed = -1;
+      return [0, 1, 2, 3].map((f) => {
+        const plan = planField(f, 'film', -1, processed, scan);
+        if (plan.process) processed = plan.frame;
+        return plan.view;
+      });
+    };
+    expect(views('steady')).toEqual(['first-field', 'keep', 'first-field', 'keep']);
+    expect(views('interlaced')).toEqual(['first-field', 'second-field', 'first-field', 'second-field']);
+  });
   it('replaces a first field that was skipped', () => {
     expect(run('video', [0, 1, 3])[2]).toMatchObject({ captureFirst: true, captureSecond: true, process: true });
   });
