@@ -67,7 +67,7 @@ async function checkDisplay(device: GPUDevice, std: Standard): Promise<Result> {
   chain.process(0, settings);
   const draw = async (view: View, display: Partial<DisplaySettings>, height: number) => {
     const all = { ...PLAIN_DISPLAY, ...display };
-    const { aspect } = rasterWindow(std, all.area);
+    const { aspect } = rasterWindow(std, all);
     const target = device.createTexture({
       size: [Math.round(height * aspect), height],
       format: 'rgba8unorm',
@@ -86,7 +86,7 @@ async function checkDisplay(device: GPUDevice, std: Standard): Promise<Result> {
   const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 
   const full = await draw('woven', { area: 'full', reveal: true }, 1000);
-  const w = rasterWindow(std, 'full');
+  const w = rasterWindow(std, { ...PLAIN_DISPLAY, area: 'full' });
   const across = (samples: number) => ((samples - std.activeStart) / std.activeSamples - w.x0) / (w.x1 - w.x0);
   const down = (row: number) => (row - w.row0) / (w.row1 - w.row0);
   // Blanking lies below black by the NTSC setup.

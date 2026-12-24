@@ -72,6 +72,8 @@ export class SoundTransmitter {
 const REACH = 6;
 /** Carrier values next to a frame boundary that are bridged, because filters wrap around there. */
 const SEAM = 7;
+/** Steps of the tabulated filter between two carrier values. */
+const FINE = 64;
 
 /** FM receiver: discriminator, de-emphasis and conversion to the audio rate. */
 export class SoundReceiver {
@@ -80,10 +82,19 @@ export class SoundReceiver {
   private lastQ = 0;
   private history: Float32Array;
   private lowpass = 0;
-  private position = 0;
+  /** Low-pass at 15 kHz, tabulated finely because its position falls anywhere between two values. */
+  private readonly kernel: Float32Array;
+  private readonly reach: number;
 
   constructor(private readonly std: Standard) {
     this.rate = std.sampleRate / SOUND_STEP;
+    this.reach = (REACH * this.rate) / SOUND_RATE;
+    const cutoff = 15_000 / this.rate;
+    this.kernel = Float32Array.from({ length: Math.ceil(this.reach * FINE) + 2 }, (_, i) => {
+      const d = i / FINE;
+      const sinc = d === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * d) / (Math.PI * d);
+      return d >= this.reach ? 0 : sinc * (0.5 + 0.5 * Math.cos((Math.PI * d) / this.reach));
+    });
     this.history = new Float32Array(Math.ceil((2 * REACH * this.rate) / SOUND_RATE) + 2);
   }
 
@@ -109,19 +120,15 @@ export class SoundReceiver {
     const to = x[base + SEAM]!;
     for (let i = 0; i < SEAM; i++) x[base + i] = from + ((to - from) * (i + 1)) / (SEAM + 1);
 
-    // Low-pass at 15 kHz and resampling in one step.
-    const ratio = this.rate / SOUND_RATE;
-    const reach = REACH * ratio;
-    const cutoff = 15_000 / this.rate;
+    // Low-pass and resampling in one step.
+    const { reach, kernel } = this;
     const out = new Float32Array(length);
     const blend = 1 - Math.exp(-1 / (emphasisTime(this.std) * SOUND_RATE));
     for (let i = 0; i < length; i++) {
-      const at = reach + this.position + (i * count) / length;
+      const at = reach + (i * count) / length;
       let sum = 0, weight = 0;
       for (let k = Math.ceil(at - reach); k <= at + reach && k < x.length; k++) {
-        const d = k - at;
-        const sinc = Math.abs(d) < 1e-6 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * d) / (Math.PI * d);
-        const w = sinc * (0.5 + 0.5 * Math.cos((Math.PI * d) / reach));
+        const w = kernel[Math.round(Math.abs(k - at) * FINE)]!;
         sum += w * x[k]!;
         weight += w;
       }

@@ -239,7 +239,11 @@ export const BLOCKS: readonly Block[] = [
   {
     section: 'display', id: 'area', title: 'Visible area',
     help: 'TV sets hide the picture’s edges behind their frame. Full signal shows everything the beam scans: blanking, sync pulses and colour burst.',
-    controls: [choice('area', 'Area', 'picture', ['cropped', 'Like a TV'], ['picture', 'Picture'], ['full', 'Full signal'])],
+    controls: [
+      choice('area', 'Area', 'picture', ['cropped', 'Like a TV'], ['picture', 'Picture'], ['full', 'Full signal']),
+      { ...range('hiddenPct', 'Hidden at each edge', 4, 0, 12, 0.5, '%'), when: ['area', 'cropped'] },
+      { ...range('surroundPct', 'Visible surroundings', 100, 0, 100, 1, '%'), when: ['area', 'full'] },
+    ],
   },
   {
     section: 'display', id: 'reveal', title: 'Brighten blanking', on: true, when: ['area', 'full'],
@@ -270,6 +274,8 @@ export function defaults(): Values {
 export function toDisplay(v: Values): DisplaySettings {
   return {
     area: v.area === 'full' || v.area === 'cropped' ? v.area : 'picture',
+    surroundings: Number(v.surroundPct) / 100,
+    hidden: Number(v.hiddenPct) / 100,
     reveal: v['reveal.on'] === true,
     scan: v['scan.on'] !== true ? 'off' : v.scanMode === 'interlaced' ? 'interlaced' : 'steady',
     strength: Number(v.scanStrength) / 100,

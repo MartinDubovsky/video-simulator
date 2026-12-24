@@ -32,15 +32,19 @@ fn fullscreen(@builtin(vertex_index) i: u32) -> VertexOut {
   return VertexOut(vec4f(xy.x * 2 - 1, 1 - xy.y * 2, 0, 1), xy);
 }
 
+// The frame is first drawn once as a plain picture, one texture row per raster row, with a few rows to
+// spare above and below. Everything after that only reads this picture, at any screen size.
+const SPARE_ROWS = 4;
+
 // Decoded colour at relative x on a row. Rows below 0 and above the picture lead into the vertical blanking.
-fn raster(x: f32, row: i32) -> vec3f {
+fn decoded(x: f32, row: i32) -> vec3f {
   let parity = row & 1;
   let first = select(p.firstLineB, p.firstLineA, u32(parity) == p.firstRow);
-  let lines = i32(p.lines);
+  let lines = i32(LINES);
   let line = u32((i32(first) + (row - parity) / 2 + i32(floor(t.vertical)) + 2 * lines) % lines);
-  let scaled = line * p.total;
-  let at = f32(scaled % p.lines) / f32(p.lines) + t.lines[line].offset + p.activeStart + x * p.activeSamples;
-  let n = i32(scaled / p.lines) + i32(floor(at));
+  let scaled = line * TOTAL;
+  let at = f32(scaled % LINES) / f32(LINES) + t.lines[line].offset + p.activeStart + x * p.activeSamples;
+  let n = i32(scaled / LINES) + i32(floor(at));
   let c = mix(components[wrapped(n)].xyz, components[wrapped(n + 1)].xyz, fract(at));
   let b = c.x + c.y / 0.492;
   let r = c.x + c.z / 0.877;
@@ -49,6 +53,19 @@ fn raster(x: f32, row: i32) -> vec3f {
   let outside = x < 0 || x >= 1 || row < 0 || row >= i32(p.rows);
   if (outside && view.reveal == 1u) { return (rgb - p.syncLevel) * 0.5; }
   return rgb;
+}
+
+@fragment
+fn rasterize(in: VertexOut) -> @location(0) vec4f {
+  let row = i32(view.row0) - SPARE_ROWS + i32(floor(in.position.y));
+  return vec4f(decoded(mix(view.x0, view.x1, in.uv.x), row), 1);
+}
+
+@group(0) @binding(7) var rasterPicture: texture_2d<f32>;
+
+fn raster(x: f32, row: i32) -> vec3f {
+  let v = (f32(row + SPARE_ROWS) - view.row0 + 0.5) / f32(textureDimensions(rasterPicture).y);
+  return textureSampleLevel(rasterPicture, originalSampler, vec2f((x - view.x0) / (view.x1 - view.x0), v), 0).rgb;
 }
 
 fn firstParity() -> i32 { return i32(p.firstRow); }

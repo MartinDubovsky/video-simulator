@@ -20,13 +20,20 @@ fn gaussian2(seed: u32, n: u32) -> vec2f {
 
 fn soundTurns(n: u32) -> f32 { return f32((p.soundStep * n + p.soundStart) >> 8u) / 16777216.0; }
 
+var<workgroup> signalWindow: array<f32, WIDE_WINDOW>;
+var<workgroup> waveWindow: array<vec2f, WIDE_WINDOW>;
+
 // Transmitter: negative amplitude modulation for vision, frequency modulation for sound.
 @compute @workgroup_size(256)
-fn transmit(@builtin(global_invocation_id) id: vec3u) {
-  let n = id.x;
-  if (n >= p.total) { return; }
-  var v = 0.0;
-  for (var k = 0u; k < WIDE_TAPS; k++) { v += wide[CHANNEL_VIDEO + k].x * signalIn[wrapped(i32(n + k) - WIDE_MID)]; }
+fn transmit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
+  for (var i = own; i < WIDE_WINDOW; i += GROUP) { signalWindow[i] = signalIn[windowSample(group.x, i, WIDE_MID)]; }
+  workgroupBarrier();
+  let n = group.x * GROUP + own;
+  let c = own + u32(WIDE_MID);
+  if (n >= TOTAL) { return; }
+  let video = CHANNEL_VIDEO + u32(WIDE_MID);
+  var v = wide[video].x * signalWindow[c];
+  for (var k = 1u; k <= u32(WIDE_MID); k++) { v += wide[video + k].x * (signalWindow[c + k] + signalWindow[c - k]); }
   // Vision never switches the carrier off completely, which intercarrier sound depends on.
   let vision = max(p.blankingCarrier - p.modulationDepth * v, 0.02);
   let i = n / SOUND_STEP;
@@ -39,21 +46,27 @@ fn transmit(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(256)
 fn propagate(@builtin(global_invocation_id) id: vec3u) {
   let n = id.x;
-  if (n >= p.total) { return; }
+  if (n >= TOTAL) { return; }
   let late = waveIn[wrapped(i32(n) - p.radioDelay)];
   let echo = vec2f(late.x * p.radioEchoCos - late.y * p.radioEchoSin, late.x * p.radioEchoSin + late.y * p.radioEchoCos);
   waveOut[n] = waveIn[n] + echo + p.radioNoise * gaussian2(p.radioSeed, n);
 }
 
 @compute @workgroup_size(256)
-fn tune(@builtin(global_invocation_id) id: vec3u) {
-  let n = id.x;
-  if (n >= p.total) { return; }
-  var sum = vec2f(0);
-  for (var k = 0u; k < WIDE_TAPS; k++) {
-    let s = waveIn[wrapped(i32(n + k) - WIDE_MID)];
-    let h = wide[CHANNEL_RECEIVER + k];
-    sum += vec2f(h.x * s.x - h.y * s.y, h.x * s.y + h.y * s.x);
+fn tune(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
+  for (var i = own; i < WIDE_WINDOW; i += GROUP) { waveWindow[i] = waveIn[windowSample(group.x, i, WIDE_MID)]; }
+  workgroupBarrier();
+  let n = group.x * GROUP + own;
+  let c = own + u32(WIDE_MID);
+  if (n >= TOTAL) { return; }
+  let receiver = CHANNEL_RECEIVER + u32(WIDE_MID);
+  var sum = wide[receiver].x * waveWindow[c];
+  for (var k = 1u; k <= u32(WIDE_MID); k++) {
+    let after = waveWindow[c + k];
+    let before = waveWindow[c - k];
+    let h = wide[receiver + k];
+    let odd = after - before;
+    sum += h.x * (after + before) + h.y * vec2f(-odd.y, odd.x);
   }
   waveOut[n] = sum;
 }
@@ -62,9 +75,9 @@ fn tune(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(16)
 fn averageLines(@builtin(global_invocation_id) id: vec3u) {
   let line = id.x;
-  if (line >= p.lines) { return; }
-  let start = line * p.total / p.lines;
-  let count = p.total / p.lines;
+  if (line >= LINES) { return; }
+  let start = line * TOTAL / LINES;
+  let count = TOTAL / LINES;
   var sum = vec2f(0);
   for (var i = 0u; i < count; i++) { sum += waveIn[start + i]; }
   sums[line] = sum / f32(count);
@@ -73,16 +86,16 @@ fn averageLines(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(1)
 fn findCarrier() {
   var sum = vec2f(0);
-  for (var l = 0u; l < p.lines; l++) { sum += sums[l]; }
-  sums[p.lines] = sum / max(length(sum), 1e-9);
+  for (var l = 0u; l < LINES; l++) { sum += sums[l]; }
+  sums[LINES] = sum / max(length(sum), 1e-9);
 }
 
 @compute @workgroup_size(256)
 fn detect(@builtin(global_invocation_id) id: vec3u) {
   let n = id.x;
-  if (n >= p.total) { return; }
+  if (n >= TOTAL) { return; }
   var level = length(waveIn[n]);
-  if (p.synchronous == 1u) { level = dot(waveIn[n], sums[p.lines]); }
+  if (p.synchronous == 1u) { level = dot(waveIn[n], sums[LINES]); }
   signalOut[n] = (p.blankingCarrier - level) / p.modulationDepth;
 }
 
@@ -90,19 +103,19 @@ fn detect(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn takeSound(@builtin(global_invocation_id) id: vec3u) {
   let n = id.x * SOUND_STEP + p.soundOffset;
-  if (n >= p.total) { return; }
-  var sound = vec2f(0);
+  if (n >= TOTAL) { return; }
+  var tone = vec2f(0);
   var vision = vec2f(0);
   for (var k = 0u; k < WIDE_TAPS; k++) {
-    let m = wrapped(i32(n + k) - WIDE_MID);
-    let s = waveIn[m];
-    let h = wide[CHANNEL_NARROW + k].x;
-    let angle = TURN * soundTurns(m);
-    let c = cos(angle);
-    let q = sin(angle);
-    sound += h * vec2f(s.x * c + s.y * q, s.y * c - s.x * q);
-    vision += h * s;
+    let s = waveIn[wrapped(i32(n + k) - WIDE_MID)];
+    // This filter lies around the sound carrier, the other one around the vision carrier.
+    let h = wide[CHANNEL_SOUND + k];
+    tone += vec2f(h.x * s.x - h.y * s.y, h.x * s.y + h.y * s.x);
+    vision += wide[CHANNEL_NARROW + k].x * s;
   }
+  // Take away the turning of the unmodulated carrier.
+  let angle = TURN * soundTurns(n);
+  let sound = vec2f(tone.x * cos(angle) + tone.y * sin(angle), tone.y * cos(angle) - tone.x * sin(angle));
   let v = vision / max(length(vision), 1e-6);
   waveOut[id.x] = vec2f(sound.x * v.x + sound.y * v.y, sound.y * v.x - sound.x * v.y);
 }

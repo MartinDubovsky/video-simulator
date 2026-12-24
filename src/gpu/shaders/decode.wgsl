@@ -3,23 +3,34 @@
 @group(0) @binding(4) var<storage, read_write> componentsOut: array<vec4f>;
 @group(0) @binding(5) var<storage, read> componentsIn: array<vec4f>;
 
-@compute @workgroup_size(256)
-fn decode(@builtin(global_invocation_id) id: vec3u) {
-  let n = id.x;
-  if (n >= p.total) { return; }
-  var chroma = 0.0;
-  var ab = vec2f(0);
-  for (var k = 0u; k < TAPS; k++) {
-    let at = i32(n + k) - MID;
-    let m = wrapped(at);
-    var c = received[m];
-    if (p.comb == 1u) {
-      c = (2.0 * c - received[wrapped(at - p.combDelay)] - received[wrapped(at + p.combDelay)]) / 4.0;
-    }
-    let q = quarter(m);
-    chroma += coeffs[TRAP + k] * c;
-    ab += coeffs[DEMODULATOR + k] * 2.0 * c * vec2f(SIN4[q], COS4[q]);
+// x = chroma candidate, yz = the same multiplied by the subcarrier in both phases
+var<workgroup> chromaWindow: array<vec3f, WINDOW>;
+
+fn chromaAt(m: u32) -> vec3f {
+  var c = received[m];
+  if (p.comb == 1u) {
+    let at = i32(m);
+    c = (2.0 * c - received[wrapped(at - p.combDelay)] - received[wrapped(at + p.combDelay)]) / 4.0;
   }
+  let q = quarter(m);
+  return c * vec3f(1.0, 2.0 * SIN4[q], 2.0 * COS4[q]);
+}
+
+@compute @workgroup_size(256)
+fn decode(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
+  for (var i = own; i < WINDOW; i += GROUP) { chromaWindow[i] = chromaAt(windowSample(group.x, i, MID)); }
+  workgroupBarrier();
+  let n = group.x * GROUP + own;
+  let c = own + u32(MID);
+  if (n >= TOTAL) { return; }
+  let trap = TRAP + u32(MID);
+  let low = DEMODULATOR + u32(MID);
+  var sum = vec2f(coeffs[trap], coeffs[low]).xyy * chromaWindow[c];
+  for (var k = 1u; k <= u32(MID); k++) {
+    sum += vec2f(coeffs[trap + k], coeffs[low + k]).xyy * (chromaWindow[c + k] + chromaWindow[c - k]);
+  }
+  let chroma = sum.x;
+  let ab = sum.yz;
   let shift = i32(floor(t.lines[lineAt(n).line].offset + 0.5));
   let line = lineAt(wrapped(i32(n) - shift)).line;
   let info = t.lines[line];
@@ -35,11 +46,11 @@ fn decode(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(256)
 fn finish(@builtin(global_invocation_id) id: vec3u) {
   let n = id.x;
-  if (n >= p.total) { return; }
+  if (n >= TOTAL) { return; }
   let now = componentsIn[n];
   var uv = now.yz;
-  if (p.pal == 1u && p.delayLine == 1u) {
-    uv = (uv + componentsIn[wrapped(i32(n) - i32(p.total / p.lines))].yz) / 2.0;
+  if (PAL && p.delayLine == 1u) {
+    uv = (uv + componentsIn[wrapped(i32(n) - i32(TOTAL / LINES))].yz) / 2.0;
   }
   componentsOut[n] = vec4f(now.x - p.setup, uv, 0) / (1.0 - p.setup);
 }

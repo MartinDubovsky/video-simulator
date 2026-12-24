@@ -42,7 +42,7 @@ function drawSample(ctx: CanvasRenderingContext2D, sample: VideoSample, mode: Fi
 export async function exportVideo(job: ExportJob): Promise<Blob> {
   const { options, signal, width } = job;
   const { std, settings, display } = options;
-  const { aspect } = rasterWindow(std, display.area);
+  const { aspect } = rasterWindow(std, display);
   const height = 2 * Math.round(width / aspect / 2);
   // Separate fields need twice as many pictures.
   const fields = options.motion === 'video' || display.scan === 'interlaced';
@@ -139,9 +139,11 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
       if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
       if (problem) throw problem;
       await nextPicture();
-      chain.capture(0, canvas);
-      if (video) await nextPicture();
-      chain.capture(1, canvas);
+      chain.capture(video ? 0 : 'both', canvas);
+      if (video) {
+        await nextPicture();
+        chain.capture(1, canvas);
+      }
 
       const at = blockStart(std, f) / SOUND_RATE;
       const count = blockLength(std, f);

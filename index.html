@@ -19,6 +19,14 @@
           <div id="line-marker" hidden></div>
           <span class="original-label">Original</span>
           <p id="message" role="status" hidden></p>
+          <button id="enter-fullscreen" class="corner" type="button" aria-label="Full screen" title="Full screen (F)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+          </button>
+          <div class="overlay">
+            <button id="overlay-play" type="button">Pause</button>
+            <button id="overlay-sound" type="button">Sound</button>
+            <button id="exit-fullscreen" type="button">Exit</button>
+          </div>
         </div>
         <div class="transport">
           <button id="play" type="button">Pause</button>

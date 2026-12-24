@@ -18,17 +18,17 @@ fn mean(start: i32, count: i32) -> f32 {
 struct Grid { whole: i32, part: f32 }
 
 fn gridStart(line: u32) -> Grid {
-  let scaled = line * p.total;
-  return Grid(i32(scaled / p.lines), f32(scaled % p.lines) / f32(p.lines));
+  let scaled = line * TOTAL;
+  return Grid(i32(scaled / LINES), f32(scaled % LINES) / f32(LINES));
 }
 
-fn period() -> f32 { return f32(p.total) / f32(p.lines); }
+fn period() -> f32 { return f32(TOTAL) / f32(LINES); }
 
 // Stage 1, per line: the lowest stretch as wide as a sync pulse.
 @compute @workgroup_size(32)
 fn findPulses(@builtin(global_invocation_id) id: vec3u) {
   let line = id.x;
-  if (line >= p.lines) { return; }
+  if (line >= LINES) { return; }
   let w = p.syncWindow;
   let grid = gridStart(line);
   let ideal = grid.part + RISE / 2.0 + (p.syncSamples - f32(w) + 1.0) / 2.0;
@@ -60,10 +60,10 @@ fn findPulses(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(1)
 fn runFlywheel() {
   var sum = 0.0;
-  for (var l = 0u; l < p.lines; l++) { sum += t.lines[l].depth; }
-  t.enough = 0.6 * sum / f32(p.lines);
+  for (var l = 0u; l < LINES; l++) { sum += t.lines[l].depth; }
+  t.enough = 0.6 * sum / f32(LINES);
   var phase = t.phase;
-  for (var l = 0u; l < p.lines; l++) {
+  for (var l = 0u; l < LINES; l++) {
     if (t.lines[l].depth > t.enough) {
       let error = t.lines[l].candidate - phase;
       phase += (error - period() * round(error / period())) / p.flywheel;
@@ -77,7 +77,7 @@ fn runFlywheel() {
 @compute @workgroup_size(32)
 fn measureLines(@builtin(global_invocation_id) id: vec3u) {
   let line = id.x;
-  if (line >= p.lines) { return; }
+  if (line >= LINES) { return; }
   let grid = gridStart(line);
   let start = grid.whole + i32(floor(grid.part + t.lines[line].offset + 0.5));
   let porch = start + i32(round(p.burstStart));
@@ -101,7 +101,7 @@ var<private> blank: f32;
 var<private> syncDepth: f32;
 
 fn lowness(half: u32) -> f32 {
-  let k = half % (p.lines * 2u);
+  let k = half % (LINES * 2u);
   let v = select(t.lines[k / 2u].halfA, t.lines[k / 2u].halfB, k % 2u == 1u);
   return clamp((blank - v) / syncDepth, 0.0, 1.0);
 }
@@ -109,7 +109,7 @@ fn lowness(half: u32) -> f32 {
 fn reference(line: u32) -> vec2f {
   let u = t.lines[line].burstU;
   let v = t.lines[line].burstV;
-  if (p.pal == 0u) { return vec2f(-u, -v); }
+  if (!PAL) { return vec2f(-u, -v); }
   let sign = t.lines[line].vSign;
   return 0.70710678 * vec2f(-u + sign * v, -v - sign * u);
 }
@@ -119,7 +119,7 @@ fn reference(line: u32) -> vec2f {
 fn settle() {
   var tip = 0.0;
   var count = 0.0;
-  for (var l = 0u; l < p.lines; l++) {
+  for (var l = 0u; l < LINES; l++) {
     if (t.lines[l].depth > t.enough) {
       blank += t.lines[l].porch;
       tip += t.lines[l].tip;
@@ -129,11 +129,11 @@ fn settle() {
   blank /= max(count, 1.0);
   syncDepth = max(blank - tip / max(count, 1.0), 0.04);
 
-  let total = p.lines * 2u;
+  let total = LINES * 2u;
   let pulses = p.verticalPulses;
   var bestScore = -1e9;
   var bestLine = 0u;
-  for (var l = 0u; l < p.lines; l++) {
+  for (var l = 0u; l < LINES; l++) {
     var score = 0.0;
     for (var field = 0u; field < 2u; field++) {
       let start = l * 2u + select(p.broadA, p.broadB, field == 1u);
@@ -152,7 +152,7 @@ fn settle() {
   if (bestScore > VERTICAL_THRESHOLD) {
     t.vertical = f32(bestLine);
   } else {
-    let lines = f32(p.lines);
+    let lines = f32(LINES);
     let rolled = t.vertical + p.roll;
     t.vertical = rolled - lines * floor(rolled / lines);
   }
@@ -161,7 +161,7 @@ fn settle() {
   var level = blank;
   var sum = vec2f(0);
   var alternating = vec2f(0);
-  for (var l = 0u; l < p.lines; l++) {
+  for (var l = 0u; l < LINES; l++) {
     if (t.lines[l].depth > t.enough) { level += (t.lines[l].porch - level) / 2.0; }
     t.lines[l].black = select(0.0, level, p.clampBlack == 1u);
     let burst = vec2f(t.lines[l].burstU, t.lines[l].burstV);
@@ -170,15 +170,15 @@ fn settle() {
   }
   let parity = select(-1.0, 1.0, -sum.x * alternating.y + sum.y * alternating.x >= 0);
   var average = vec2f(0);
-  for (var l = 0u; l < p.lines; l++) {
-    t.lines[l].vSign = select(1.0, parity * select(-1.0, 1.0, l % 2u == 0u), p.pal == 1u);
-    average += reference(l) / f32(p.lines);
+  for (var l = 0u; l < LINES; l++) {
+    t.lines[l].vSign = select(1.0, parity * select(-1.0, 1.0, l % 2u == 0u), PAL);
+    average += reference(l) / f32(LINES);
   }
   let strength = length(average);
   let color = p.colorKiller == 0u || strength * t.gain > KILLER_THRESHOLD * p.burstAmplitude;
   t.color = select(0.0, 1.0, color);
   var state = average;
-  for (var l = 0u; l < p.lines; l++) {
+  for (var l = 0u; l < LINES; l++) {
     let r = reference(l);
     if (length(r) > 0.3 * strength) { state += (r - state) / p.burstLock; }
     let unit = state / max(length(state), 1e-9);
