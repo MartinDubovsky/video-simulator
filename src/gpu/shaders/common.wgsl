@@ -30,6 +30,8 @@ struct Timing {
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> coeffs: array<f32>;
+// Complex filters for tape and channel.
+@group(0) @binding(15) var<storage, read> wide: array<vec2f>;
 
 const RISE = 4.0;
 const SIN4 = vec4f(0, 1, 0, -1);

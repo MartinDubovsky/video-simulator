@@ -49,6 +49,28 @@ export function spectrum(x: Float32Array): Float32Array {
   return Float32Array.from(power, (v) => 10 * Math.log10(v * scale + 1e-12));
 }
 
+/**
+ * Spectrum of a complex signal given as pairs. Runs from minus to plus half the sample rate,
+ * 0 dB is a carrier of amplitude 1.
+ */
+export function complexSpectrum(x: Float32Array): Float32Array {
+  const power = new Float64Array(SEGMENT);
+  let count = 0;
+  for (let start = 0; start + SEGMENT <= x.length / 2; start += SEGMENT / 2, count++) {
+    const re = new Float64Array(SEGMENT);
+    const im = new Float64Array(SEGMENT);
+    for (let i = 0; i < SEGMENT; i++) {
+      const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / SEGMENT);
+      re[i] = x[(start + i) * 2]! * w;
+      im[i] = x[(start + i) * 2 + 1]! * w;
+    }
+    fft(re, im);
+    for (let i = 0; i < SEGMENT; i++) power[(i + SEGMENT / 2) % SEGMENT]! += re[i]! ** 2 + im[i]! ** 2;
+  }
+  const scale = (2 / SEGMENT) ** 2 / Math.max(count, 1);
+  return Float32Array.from(power, (v) => 10 * Math.log10(v * scale + 1e-12));
+}
+
 export interface Target {
   name: string;
   u: number;

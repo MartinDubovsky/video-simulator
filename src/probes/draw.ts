@@ -46,7 +46,9 @@ function axes(ctx: CanvasRenderingContext2D, w: number, h: number, xAxis: Axis, 
   for (const t of xAxis.ticks) {
     ctx.moveTo(px(t), TOP);
     ctx.lineTo(px(t), h - BOTTOM);
-    ctx.fillText(xAxis.label(t), px(t), h - 4);
+    // A label at the very edge would be cut off.
+    ctx.textAlign = px(t) > w - 20 ? 'right' : 'center';
+    ctx.fillText(xAxis.label(t), Math.min(px(t), w - 2), h - 4);
   }
   ctx.stroke();
   return { px, py };
@@ -86,24 +88,55 @@ export function drawLine(canvas: HTMLCanvasElement, std: Standard, data: Float32
   }
 }
 
-export function drawSpectrum(canvas: HTMLCanvasElement, std: Standard, db: Float32Array): void {
+/** Strength of the vision carrier over one line, in percent of its peak at sync. */
+export function drawCarrier(canvas: HTMLCanvasElement, std: Standard, wave: Float32Array): void {
   const { ctx, w, h } = prepare(canvas);
-  const nyquist = std.sampleRate / 2e6;
+  const count = wave.length / 2;
+  const us = (i: number) => (i / std.sampleRate) * 1e6;
   const { px, py } = axes(ctx, w, h,
-    { min: 0, max: nyquist, ticks: [0, 1, 2, 3, 4, 5, 6, 7], label: (v) => (v === 7 ? '7 MHz' : `${v}`) },
+    { min: 0, max: us(count), ticks: [0, 10, 20, 30, 40, 50, 60], label: (v) => (v === 60 ? '60 µs' : `${v}`) },
+    { min: 0, max: 150, ticks: [0, 50, 100], label: (v) => `${v} %` });
+  trace(ctx, COLORS.trace, count, (i) =>
+    [px(us(i)), py(Math.min(150, 100 * Math.hypot(wave[i * 2]!, wave[i * 2 + 1]!)))]);
+}
+
+export interface SpectrumView {
+  /** Frequencies of the first value and of the end of the data, in MHz. */
+  from: number;
+  to: number;
+  /** Visible range in MHz. */
+  min: number;
+  max: number;
+  marks: { mhz: number; name: string }[];
+}
+
+export function drawSpectrum(canvas: HTMLCanvasElement, db: Float32Array, view: SpectrumView): void {
+  const { ctx, w, h } = prepare(canvas);
+  const ticks = [];
+  for (let t = Math.ceil(view.min); t <= view.max; t++) ticks.push(t);
+  const last = ticks.at(-1);
+  const { px, py } = axes(ctx, w, h,
+    { min: view.min, max: view.max, ticks, label: (v) => (v === last ? 'MHz' : `${v}`) },
     { min: -100, max: 0, ticks: [-80, -60, -40, -20], label: (v) => `${v} dB` });
-  const fsc = px(std.subcarrier / 1e6);
-  ctx.strokeStyle = COLORS.u;
-  ctx.setLineDash([3, 3]);
-  ctx.beginPath();
-  ctx.moveTo(fsc, TOP);
-  ctx.lineTo(fsc, h - BOTTOM);
-  ctx.stroke();
-  ctx.setLineDash([]);
   ctx.fillStyle = COLORS.u;
-  ctx.textAlign = 'left';
-  ctx.fillText('subcarrier', fsc + 4, TOP + 10);
-  trace(ctx, COLORS.trace, db.length, (i) => [px((i / db.length) * nyquist), py(Math.max(db[i]!, -100))]);
+  ctx.strokeStyle = COLORS.u;
+  view.marks.forEach(({ mhz, name }, i) => {
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(px(mhz), TOP);
+    ctx.lineTo(px(mhz), h - BOTTOM);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.textAlign = i === view.marks.length - 1 && i > 0 ? 'left' : i > 0 ? 'right' : 'left';
+    ctx.fillText(name, px(mhz) + (ctx.textAlign === 'left' ? 4 : -4), TOP + 10);
+  });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(LEFT, 0, w - LEFT - 8, h - BOTTOM);
+  ctx.clip();
+  const mhz = (i: number) => view.from + ((view.to - view.from) * i) / db.length;
+  trace(ctx, COLORS.trace, db.length, (i) => [px(mhz(i)), py(Math.max(db[i]!, -100))]);
+  ctx.restore();
 }
 
 /** Colour as direction = hue and distance = saturation. `data` holds Y, U, V, 0 per sample. */

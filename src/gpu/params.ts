@@ -1,11 +1,18 @@
 import { framePhase, phaseStep } from '../signal/impair';
-import type { DecoderSettings, EncoderSettings, ImpairmentSettings } from '../signal/settings';
+import type {
+  ChannelSettings, DecoderSettings, EncoderSettings, ImpairmentSettings, TapeSettings,
+} from '../signal/settings';
+import { soundOffset, soundPhaseStep } from '../signal/sound';
 import type { Standard } from '../signal/standards';
 import { syncWindow } from '../signal/sync';
+import { tapeNoise } from '../signal/tape';
+import { SOUND_LEVEL, modulation, tapeCarrier } from '../signal/wide-filters';
 
 export interface ChainSettings {
   encoder: EncoderSettings;
+  tape: TapeSettings;
   impairments: ImpairmentSettings;
+  channel: ChannelSettings;
   decoder: DecoderSettings;
 }
 
@@ -13,8 +20,14 @@ type Kind = 'u32' | 'i32' | 'f32';
 type Fields = Record<string, [Kind, number]>;
 
 /** The single source of the uniform layout: the WGSL struct is generated from the same list. */
-function fields(std: Standard, frame: number, s: ChainSettings): Fields {
-  const { encoder: e, impairments: i, decoder: d } = s;
+function fields(std: Standard, frame: number, s: ChainSettings, generation: number): Fields {
+  const { encoder: e, tape: t, impairments: i, channel: c, decoder: d } = s;
+  const { sync, white } = tapeCarrier(std);
+  const swing = white - sync;
+  const noise = tapeNoise(t);
+  const { blanking, depth } = modulation(std);
+  const sound = soundPhaseStep(std, c, frame);
+  const echo = 2 * Math.PI * (c.echoPhase / 360 + ((c.echoDrift * frame) / std.frameRate) % 1);
   const carrier = phaseStep(i.carrierHz, std);
   const hum = phaseStep(i.humHz, std);
   const flag = (on: boolean) => ['u32', +on] as [Kind, number];
@@ -69,11 +82,31 @@ function fields(std: Standard, frame: number, s: ChainSettings): Fields {
     flywheel: ['f32', d.flywheel],
     burstLock: ['f32', d.burstLock],
     roll: ['f32', d.roll],
+    generation: ['u32', generation],
+    tapeSync: ['f32', sync / std.sampleRate],
+    tapeSwing: ['f32', swing / std.sampleRate],
+    tapeLumaNoise: ['f32', noise.luma],
+    tapeChromaNoise: ['f32', noise.chroma],
+    tapeSeed: ['u32', t.seed],
+    dropoutCompensation: flag(t.dropoutCompensation),
+    blankingCarrier: ['f32', blanking],
+    modulationDepth: ['f32', depth],
+    soundLevel: ['f32', SOUND_LEVEL],
+    soundStep: ['u32', sound.step],
+    soundStart: ['u32', sound.start],
+    soundOffset: ['u32', soundOffset(std, frame)],
+    radioDelay: ['i32', Math.round(c.echoDelay * std.sampleRate)],
+    radioEchoCos: ['f32', c.echoGain * Math.cos(echo)],
+    radioEchoSin: ['f32', c.echoGain * Math.sin(echo)],
+    // The ratio is meant for a 5 MHz channel; the noise fills the whole sampled band, half in each part.
+    radioNoise: ['f32', Math.sqrt((10 ** (-c.carrierToNoise / 10) * std.sampleRate) / 5e6 / 2)],
+    radioSeed: ['u32', c.seed + 4096],
+    synchronous: flag(c.detector === 'synchronous'),
   };
 }
 
-export function packParams(std: Standard, frame: number, s: ChainSettings): ArrayBuffer {
-  const list = Object.values(fields(std, frame, s));
+export function packParams(std: Standard, frame: number, s: ChainSettings, generation = 0): ArrayBuffer {
+  const list = Object.values(fields(std, frame, s, generation));
   const buffer = new ArrayBuffer(Math.ceil(list.length / 4) * 16);
   const view = new DataView(buffer);
   list.forEach(([kind, value], i) => {
@@ -85,6 +118,6 @@ export function packParams(std: Standard, frame: number, s: ChainSettings): Arra
 }
 
 export function paramsStruct(std: Standard, s: ChainSettings): string {
-  const members = Object.entries(fields(std, 0, s)).map(([name, [kind]]) => `  ${name}: ${kind},`);
+  const members = Object.entries(fields(std, 0, s, 0)).map(([name, [kind]]) => `  ${name}: ${kind},`);
   return `struct Params {\n${members.join('\n')}\n}\n`;
 }

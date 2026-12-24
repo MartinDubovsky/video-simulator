@@ -107,6 +107,17 @@ Oscilloscope of a selected line, spectrum, vectorscope. A probe can attach after
 - **Visible area:** cropped like a home TV, the exact picture, or the full signal with blanking, sync pulses and burst. The picture itself always stays 4:3. Blanking can be brightened so that sync pulses stand out.
 - **Scanlines:** each line is a soft stripe that widens with brightness and keeps its light output. Steady lines stay in place; interlaced ones alternate with the fields and leave an adjustable afterglow. They are drawn at the real pixels of the screen and soften when there are too few of them.
 
+## 5b. Steps 2 to 4 as built
+
+The owner asked for the remaining steps in one go. Decisions made while building **(builder's call)**:
+
+- **Order:** encoder, tape, impairments, channel, decoder. A tape can be played over a cable or broadcast.
+- **Tape:** real FM recording of luma with emphasis, clipping, limiter and discriminator, so noise, sparkles and streaks follow from the carrier level. Colour is linear on tape and is simulated at its own baseband. The mechanics (timing, tracking, head switch, dropouts) are computed per frame on the CPU from the seed. Copies repeat the whole pass.
+- **Channel:** complex baseband around the vision carrier, sampled at 4x subcarrier. Negative AM, Nyquist slope, intercarrier FM sound. Mistuning shifts the receiver filter. Sound is demodulated on the CPU from a decimated carrier.
+- **Sound:** mono. Tape and channel handle it in blocks of one TV frame, read slightly ahead of the picture to stay in sync.
+- **Export:** a separate, unhurried run through the same chain. H.264 and AAC where the browser can encode them.
+- **Not built:** adjacent-channel interference, stereo (A2, NICAM), chroma crosstalk between tape tracks, NTSC hue drift.
+
 ## 6. Technology (builder's call)
 
 - TypeScript and Vite; signal processing in WebGPU compute shaders.

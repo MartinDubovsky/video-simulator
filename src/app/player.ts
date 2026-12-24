@@ -27,6 +27,11 @@ export class Player {
   /** Called after a frame has been processed. */
   onFrame: (chain: Chain) => void = () => {};
   onError: (message: string) => void = () => {};
+  /** Sound that travels with the picture. Only asked while time is running. */
+  sound: {
+    prepare(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined;
+    finish(chain: Chain, frame: number): void;
+  } | undefined;
   comparing = false;
 
   private device: GPUDevice | undefined;
@@ -34,6 +39,7 @@ export class Player {
   private format: GPUTextureFormat = 'bgra8unorm';
   private chain: Chain | undefined;
   private building = false;
+  private suspended = false;
   private restarts = 0;
   private source: Source | undefined;
   private readonly stage: CanvasRenderingContext2D;
@@ -102,6 +108,18 @@ export class Player {
     if (this.chain && this.processed >= 0) this.show(this.lastView);
   }
 
+  /** Frees the memory of the signal chain, for example during an export. */
+  suspend(): void {
+    this.suspended = true;
+    this.chain?.destroy();
+    this.chain = undefined;
+  }
+
+  async resume(): Promise<void> {
+    this.suspended = false;
+    await this.build();
+  }
+
   private async openDevice(): Promise<void> {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('WebGPU is present, but no graphics adapter is available.');
@@ -126,13 +144,16 @@ export class Player {
   }
 
   private async build(): Promise<void> {
-    if (this.building || !this.device) return;
+    if (this.building || this.suspended || !this.device) return;
     this.building = true;
     const device = this.device;
     const { std, settings } = this.options;
     try {
       const chain = await createChain(device, std, this.format, settings);
-      if (device !== this.device) return;
+      if (device !== this.device || this.suspended) {
+        chain.destroy();
+        return;
+      }
       this.chain?.destroy();
       this.stage.canvas.width = SOURCE_WIDTH;
       this.stage.canvas.height = std.activeRows;
@@ -180,7 +201,9 @@ export class Player {
 
   private process(frame: number): void {
     const chain = this.chain!;
-    chain.process(frame, this.options.settings);
+    const sound = this.running ? this.sound : undefined;
+    chain.process(frame, this.options.settings, sound?.prepare(this.options.std, frame, this.options.settings));
+    sound?.finish(chain, frame);
     this.processed = frame;
     this.pending++;
     void this.device!.queue.onSubmittedWorkDone().then(() => {

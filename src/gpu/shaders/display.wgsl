@@ -97,7 +97,13 @@ fn display(in: VertexOut) -> @location(0) vec4f {
     }
     return vec4f(pow(min(light, vec3f(1)), vec3f(1.0 / 2.2)), 1);
   }
-  if (view.mode == 0u) { return vec4f(raster(x, i32(floor(y))), 1); }
+  if (view.mode == 0u) {
+    // With one pixel per row this picks exactly that row; larger targets blend neighbours.
+    var r = y - 0.5;
+    if (view.full == 0u) { r = clamp(r, 0.0, f32(p.rows - 1u)); }
+    let row = i32(floor(r + 1e-3));
+    return vec4f(mix(raster(x, row), raster(x, row + 1), max(r - f32(row), 0.0)), 1);
+  }
   // One field: blend its two nearest lines, half a frame line apart from the other field.
   let parity = select(1 - firstParity(), firstParity(), view.mode == 1u);
   var k = (y - 0.5 - f32(parity)) / 2.0;

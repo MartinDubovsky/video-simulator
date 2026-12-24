@@ -5,7 +5,7 @@ import type { Standard } from '../signal/standards';
 
 export type Value = number | string | boolean;
 export type Values = Record<string, Value>;
-export type Section = 'source' | 'encoder' | 'impairments' | 'decoder' | 'display';
+export type Section = 'source' | 'encoder' | 'tape' | 'impairments' | 'channel' | 'decoder' | 'display';
 
 /** Shown only while another setting has this value. */
 type When = readonly [id: string, value: Value];
@@ -64,12 +64,48 @@ export const BLOCKS: readonly Block[] = [
     controls: [choice('fit', 'Fit', 'crop', ['crop', 'Crop'], ['letterbox', 'Black bars'])],
   },
   {
+    section: 'source', id: 'tone', title: 'Test tone', on: false,
+    help: 'A 1 kHz tone with the test patterns and photos, to hear what tape and channel do to the sound.',
+    controls: [],
+  },
+  {
     section: 'encoder', id: 'chroma', title: 'Colour',
     help: 'Colour gets far less bandwidth than brightness, so it smears sideways. NTSC gives its Q component even less.',
     controls: [
       range('chromaMhz', 'Colour bandwidth', 1.3, 0.3, 3, 0.1, 'MHz'),
       range('saturation', 'Saturation', 100, 0, 200, 1, '%'),
     ],
+  },
+  {
+    section: 'tape', id: 'tape', title: 'Record on VHS', on: false,
+    help: 'Records brightness as FM and colour on a low carrier next to it, then plays both back. Detail is lost even on a new tape.',
+    controls: [
+      choice('tapeSpeed', 'Tape speed', 'SP', ['SP', 'SP'], ['LP', 'LP'], ['EP', 'EP']),
+      range('generations', 'Copies', 1, 1, 5, 1, ''),
+    ],
+  },
+  {
+    section: 'tape', id: 'condition', title: 'Condition', when: ['tape.on', true],
+    help: 'Worn tape gives a weaker signal: noise, dropouts and hiss. Wrong tracking makes the heads miss part of the track.',
+    controls: [
+      range('wear', 'Wear', 20, 0, 100, 1, '%'),
+      range('tracking', 'Tracking error', 0, 0, 100, 1, '%'),
+    ],
+  },
+  {
+    section: 'tape', id: 'timebase', title: 'Time-base error', when: ['tape.on', true],
+    help: 'The tape never runs quite evenly, so lines wobble. At the bottom, where the heads change over, the picture jumps.',
+    controls: [range('timebaseNs', 'Typical error', 100, 0, 2000, 10, 'ns')],
+  },
+  {
+    section: 'tape', id: 'doc', title: 'Dropout compensator', on: true, when: ['tape.on', true],
+    help: 'Fills holes in the signal with the line before. Without it they flash as streaks.',
+    controls: [],
+  },
+  {
+    section: 'tape', id: 'tapeAudio', title: 'Sound track', when: ['tape.on', true],
+    help: 'The linear track is narrow and hisses. Hi-Fi is written by the rotating heads: clean, but it buzzes when tracking is off.',
+    controls: [choice('tapeSound', 'Track', 'linear', ['linear', 'Linear'], ['hifi', 'Hi-Fi'])],
   },
   {
     section: 'impairments', id: 'noise', title: 'Noise', on: false,
@@ -130,8 +166,36 @@ export const BLOCKS: readonly Block[] = [
   },
   {
     section: 'impairments', id: 'random', title: 'Random seed',
-    help: 'The same number always gives exactly the same noise and jitter, so experiments can be repeated.',
+    help: 'The same number always gives exactly the same noise, jitter and dropouts, so experiments can be repeated.',
     controls: [range('seed', 'Seed', 1, 1, 99, 1, '')],
+  },
+  {
+    section: 'channel', id: 'channel', title: 'Send over the air', on: false,
+    help: 'Picture modulates the strength of one carrier, sound the frequency of another. Both share the same antenna, noise and tuner.',
+    controls: [
+      range('cnDb', 'Signal above noise', 30, 0, 60, 1, 'dB'),
+      { ...choice('palSound', 'Sound carrier', '6.5', ['5.5', '5.5 MHz'], ['6', '6 MHz'], ['6.5', '6.5 MHz']), when: ['std', 'PAL'] },
+    ],
+  },
+  {
+    section: 'channel', id: 'radioEcho', title: 'Reflection', on: false, when: ['channel.on', true],
+    help: 'The signal also arrives by a detour. Its phase decides if the ghost is bright, dark or smeared. A passing plane makes it flutter.',
+    controls: [
+      range('radioEchoUs', 'Delay', 1.5, 0.1, 10, 0.05, 'µs'),
+      range('radioEchoLevel', 'Strength', 30, 0, 95, 1, '%'),
+      range('radioEchoPhase', 'Phase', 0, 0, 360, 5, '°'),
+      range('radioEchoDrift', 'Flutter', 0, 0, 10, 0.1, 'Hz'),
+    ],
+  },
+  {
+    section: 'channel', id: 'tuning', title: 'Tuning', when: ['channel.on', true],
+    help: 'Too low, and the sound carrier disturbs the picture. Too high, and detail, colour and finally sound disappear.',
+    controls: [range('tuningMhz', 'Tuning error', 0, -2, 2, 0.05, 'MHz')],
+  },
+  {
+    section: 'channel', id: 'detector', title: 'Vision detector', when: ['channel.on', true],
+    help: 'Old sets measured only the strength of the carrier, which darkens strong colours. A synchronous detector also uses its phase.',
+    controls: [choice('detector', 'Type', 'synchronous', ['synchronous', 'Synchronous'], ['envelope', 'Envelope'])],
   },
   {
     section: 'decoder', id: 'separation', title: 'Brightness and colour separation',
@@ -221,6 +285,29 @@ export function toSettings(v: Values, std: Standard): ChainSettings {
   const off = NO_IMPAIRMENT;
   return {
     encoder: { chromaBandwidth: num('chromaMhz') * 1e6, saturation: num('saturation') / 100 },
+    tape: {
+      on: on('tape'),
+      speed: v.tapeSpeed === 'LP' || v.tapeSpeed === 'EP' ? v.tapeSpeed : 'SP',
+      generations: num('generations'),
+      wear: num('wear') / 100,
+      tracking: num('tracking') / 100,
+      timebase: num('timebaseNs') * 1e-9,
+      dropoutCompensation: on('doc'),
+      audio: v.tapeSound === 'hifi' ? 'hifi' : 'linear',
+      seed: num('seed'),
+    },
+    channel: {
+      on: on('channel'),
+      palSound: num('palSound') * 1e6,
+      carrierToNoise: num('cnDb'),
+      echoDelay: num('radioEchoUs') * 1e-6,
+      echoGain: on('radioEcho') ? num('radioEchoLevel') / 100 : 0,
+      echoPhase: num('radioEchoPhase'),
+      echoDrift: num('radioEchoDrift'),
+      tuning: num('tuningMhz') * 1e6,
+      detector: v.detector === 'envelope' ? 'envelope' : 'synchronous',
+      seed: num('seed'),
+    },
     impairments: {
       seed: num('seed'),
       noise: on('noise') ? noiseFromSnr(num('snr')) : off.noise,
