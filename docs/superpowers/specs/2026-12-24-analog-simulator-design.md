@@ -102,6 +102,11 @@ Oscilloscope of a selected line, spectrum, vectorscope. A probe can attach after
 - Every control has a unit, a default and a short explanation of what it physically changes.
 - Built-in test patterns (colour bars, frequency sweep) work without a video.
 
+### 5.8 Display
+
+- **Visible area:** cropped like a home TV, the exact picture, or the full signal with blanking, sync pulses and burst. The picture itself always stays 4:3. Blanking can be brightened so that sync pulses stand out.
+- **Scanlines:** each line is a soft stripe that widens with brightness and keeps its light output. Steady lines stay in place; interlaced ones alternate with the fields and leave an adjustable afterglow. They are drawn at the real pixels of the screen and soften when there are too few of them.
+
 ## 6. Technology (builder's call)
 
 - TypeScript and Vite; signal processing in WebGPU compute shaders.

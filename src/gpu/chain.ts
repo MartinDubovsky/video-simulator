@@ -2,6 +2,8 @@ import { FILTER_ORDER, MID, TAPS, designFilters } from '../signal/chain-filters'
 import type { Standard } from '../signal/standards';
 import { KILLER_THRESHOLD, VERTICAL_THRESHOLD } from '../signal/sync';
 import { SOURCE_WIDTH } from '../signal/picture';
+import { rasterWindow } from '../signal/window';
+import type { Area } from '../signal/window';
 import { packParams, paramsStruct } from './params';
 import type { ChainSettings } from './params';
 import common from './shaders/common.wgsl?raw';
@@ -15,6 +17,35 @@ import syncShader from './shaders/sync.wgsl?raw';
 export type ProbePoint = 'encoder' | 'channel' | 'decoder';
 export type View = 'woven' | 'first-field' | 'second-field' | 'original';
 const VIEWS: View[] = ['woven', 'first-field', 'second-field', 'original'];
+
+/** How the decoded frame is drawn on the screen. */
+export interface DisplaySettings {
+  area: Area;
+  /** Brightens the area outside the picture, so that sync pulses stand out from blanking. */
+  reveal: boolean;
+  /** Steady scanlines stay in place; interlaced ones move by half a line with every field. */
+  scan: 'off' | 'steady' | 'interlaced';
+  /** 0 = no visible lines, 1 = narrow lines. */
+  strength: number;
+  /** Light of the previous field that is still visible, 0..1. Only for interlaced scanlines. */
+  afterglow: number;
+}
+
+export const PLAIN_DISPLAY: DisplaySettings = {
+  area: 'picture', reveal: false, scan: 'off', strength: 0, afterglow: 0,
+};
+
+/** Fills the `View` struct of display.wgsl. */
+function packView(std: Standard, view: View, d: DisplaySettings, height: number): ArrayBuffer {
+  const w = rasterWindow(std, d.area);
+  const data = new ArrayBuffer(48);
+  const scan = ['off', 'steady', 'interlaced'].indexOf(d.scan);
+  new Uint32Array(data, 0, 4).set([VIEWS.indexOf(view), scan, +(d.area === 'full'), +d.reveal]);
+  new Float32Array(data, 16, 7).set([
+    w.x0, w.x1, w.row0, w.row1, d.strength, d.afterglow, height / (w.row1 - w.row0),
+  ]);
+  return data;
+}
 
 /** Numbers in `Timing` before the per-line records, and in one record. See common.wgsl. */
 const TIMING_HEAD = 6;
@@ -34,7 +65,7 @@ export interface Chain {
   capture(field: 0 | 1, source: HTMLCanvasElement): void;
   /** Runs one frame through the whole chain. */
   process(frame: number, settings: ChainSettings): void;
-  show(target: GPUTexture, view: View): void;
+  show(target: GPUTexture, view: View, display: DisplaySettings): void;
   readSignal(point: ProbePoint, ranges: { start: number; length: number }[]): Promise<Float32Array[]>;
   readTiming(): Promise<TimingReadout>;
   destroy(): void;
@@ -124,10 +155,9 @@ export async function createChain(
     vertex: { module: displayModule, entryPoint: 'fullscreen' },
     fragment: { module: displayModule, entryPoint: 'display', targets: [{ format }] },
   });
-  const viewGroups = VIEWS.map((_, mode) => {
-    const view = uniform(16);
-    device.queue.writeBuffer(view, 0, new Uint32Array([mode, 0, 0, 0]));
-    return group(display, { 0: params, 2: timing, 3: components, 4: pictures[0], 5: sampler, 6: view });
+  const viewBuffer = uniform(48);
+  const displayGroup = group(display, {
+    0: params, 2: timing, 3: components, 4: pictures[0], 5: sampler, 6: viewBuffer,
   });
 
   let designed = '';
@@ -174,13 +204,14 @@ export async function createChain(
       compute.end();
       device.queue.submit([encoder.finish()]);
     },
-    show(target, view) {
+    show(target, view, settings) {
+      device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, target.height));
       const encoder = device.createCommandEncoder();
       const render = encoder.beginRenderPass({
         colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
       });
       render.setPipeline(display);
-      render.setBindGroup(0, viewGroups[VIEWS.indexOf(view)]!);
+      render.setBindGroup(0, displayGroup);
       render.draw(3);
       render.end();
       device.queue.submit([encoder.finish()]);
@@ -202,7 +233,7 @@ export async function createChain(
       };
     },
     destroy() {
-      [base, encoded, workA, workB, received, separated, components, timing, coeffs, params, ...pictures]
+      [base, encoded, workA, workB, received, separated, components, timing, coeffs, params, viewBuffer, ...pictures]
         .forEach((r) => r.destroy());
     },
   };

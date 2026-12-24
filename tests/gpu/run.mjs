@@ -5,7 +5,12 @@ import { createServer } from 'vite';
 
 /** Largest accepted RMS difference between the CPU reference and the GPU. */
 const LIMIT = 0.002;
-const LIMITS = { timing: 0.02, vertical: 0, picture: 0.005 };
+const LIMITS = {
+  timing: 0.02, vertical: 0, picture: 0.005,
+  // Display checks: levels as shown, then ratios of light.
+  sync: 0.02, blanking: 0.03, broadPulse: 0.02, pictureInFull: 0.01,
+  energy: 0.03, gaps: 0.12, flat: 0.05, interlaceShift: 0, steadyShift: 0, moire: 0.02,
+};
 
 const server = await createServer({ server: { port: 0 }, logLevel: 'error' });
 await server.listen();

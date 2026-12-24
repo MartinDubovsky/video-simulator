@@ -1,16 +1,18 @@
-import { createChain } from '../../src/gpu/chain';
+import { PLAIN_DISPLAY, createChain } from '../../src/gpu/chain';
+import type { DisplaySettings, View } from '../../src/gpu/chain';
 import type { ChainSettings } from '../../src/gpu/params';
 import { designFilters } from '../../src/signal/chain-filters';
 import { decodeFrame, toPicture } from '../../src/signal/decode';
 import { encodeFrame } from '../../src/signal/encode';
 import { impair } from '../../src/signal/impair';
-import { SOURCE_WIDTH, colorBars } from '../../src/signal/picture';
+import { SOURCE_WIDTH, colorBars, makePicture } from '../../src/signal/picture';
 import type { Picture } from '../../src/signal/picture';
 import { DECODER_DEFAULTS, ENCODER_DEFAULTS, NO_IMPAIRMENT, noiseFromSnr } from '../../src/signal/settings';
 import type { DecoderSettings, ImpairmentSettings } from '../../src/signal/settings';
 import { NTSC, PAL } from '../../src/signal/standards';
 import type { Standard } from '../../src/signal/standards';
 import { FREE_RUNNING, findSync } from '../../src/signal/sync';
+import { rasterWindow } from '../../src/signal/window';
 import { toCanvas } from '../../src/app/source';
 
 interface Result { name: string; errors: Record<string, number>; finite: boolean; image: string }
@@ -48,6 +50,69 @@ async function readPicture(device: GPUDevice, texture: GPUTexture): Promise<Pict
   }
   const picture = { width, height, data };
   return { ...picture, image: toCanvas(picture).toDataURL() };
+}
+
+/** Checks the drawing options on a grey picture, where the expected values are simple. */
+async function checkDisplay(device: GPUDevice, std: Standard): Promise<Result> {
+  const settings: ChainSettings = { encoder: ENCODER_DEFAULTS, impairments: NO_IMPAIRMENT, decoder: DECODER_DEFAULTS };
+  const chain = await createChain(device, std, 'rgba8unorm', settings);
+  const level = 128 / 255;
+  const canvas = toCanvas(makePicture(SOURCE_WIDTH, std.activeRows, () => [level, level, level]));
+  chain.capture(0, canvas);
+  chain.capture(1, canvas);
+  chain.process(0, settings);
+  const draw = async (view: View, display: Partial<DisplaySettings>, height: number) => {
+    const all = { ...PLAIN_DISPLAY, ...display };
+    const { aspect } = rasterWindow(std, all.area);
+    const target = device.createTexture({
+      size: [Math.round(height * aspect), height],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    chain.show(target, view, all);
+    return readPicture(device, target);
+  };
+  const green = (p: Picture, u: number, v: number) =>
+    p.data[(Math.floor(v * p.height) * p.width + Math.floor(u * p.width)) * 3 + 1]!;
+  const light = (p: Picture, from: number, to: number) => {
+    const values = [];
+    for (let y = Math.round(p.height * from); y < p.height * to; y++) values.push(green(p, 0.6, (y + 0.5) / p.height) ** 2.2);
+    return values;
+  };
+  const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+
+  const full = await draw('woven', { area: 'full', reveal: true }, 1000);
+  const w = rasterWindow(std, 'full');
+  const across = (samples: number) => ((samples - std.activeStart) / std.activeSamples - w.x0) / (w.x1 - w.x0);
+  const down = (row: number) => (row - w.row0) / (w.row1 - w.row0);
+  // Blanking lies below black by the NTSC setup.
+  const blanking = (-std.setup / (1 - std.setup) - std.syncLevel) * 0.5;
+
+  const lines = await draw('first-field', { scan: 'steady', strength: 1 }, std.activeRows * 4);
+  const other = await draw('second-field', { scan: 'interlaced', strength: 1 }, std.activeRows * 4);
+  const steadyOther = await draw('second-field', { scan: 'steady', strength: 1 }, std.activeRows * 4);
+  const flat = await draw('first-field', { scan: 'steady', strength: 0 }, std.activeRows * 4);
+  const coarse = await draw('first-field', { scan: 'steady', strength: 1 }, std.activeRows);
+  // Eight screen rows cover one line of a field.
+  const stripes = light(lines, 0.4, 0.6);
+  const strongest = (p: Picture) => {
+    const v = light(p, 0.5, 0.5 + 8 / p.height);
+    return v.indexOf(Math.max(...v));
+  };
+  const errors = {
+    sync: green(full, across(std.syncSamples / 2), 0.5),
+    blanking: Math.abs(green(full, across(std.burstStart + std.burstSamples + 15), 0.5) - blanking),
+    broadPulse: green(full, across(300), down(2 * (std.broadStart[0] / 2 + 1 - std.firstLine[0]) + std.firstRow + 0.5)),
+    pictureInFull: Math.abs(green(full, across(600), 0.5) - level),
+    energy: Math.abs(mean(stripes) / level ** 2.2 - 1),
+    gaps: Math.min(...stripes) / Math.max(...stripes),
+    flat: 1 - Math.min(...light(flat, 0.4, 0.6)) / Math.max(...light(flat, 0.4, 0.6)),
+    interlaceShift: Math.abs(Math.abs(strongest(lines) - strongest(other)) - 4) > 1 ? 1 : 0,
+    steadyShift: Math.abs(strongest(lines) - strongest(steadyOther)),
+    moire: Math.abs(mean(light(coarse, 0.3, 0.35)) / mean(light(coarse, 0.6, 0.65)) - 1),
+  };
+  chain.destroy();
+  return { name: `${std.name} display`, errors, finite: true, image: full.image };
 }
 
 async function run(): Promise<Result[]> {
@@ -88,7 +153,7 @@ async function run(): Promise<Result[]> {
       format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
     });
-    chain.show(target, 'woven');
+    chain.show(target, 'woven', PLAIN_DISPLAY);
     const shown = await readPicture(device, target);
     const channel = (k: number) => gpuComponents!.filter((_, i) => i % 4 === k);
     results.push({
@@ -108,6 +173,7 @@ async function run(): Promise<Result[]> {
     });
     chain.destroy();
   }
+  for (const std of [PAL, NTSC]) results.push(await checkDisplay(device, std));
   if (problems.length) throw new Error(problems.join('\n'));
   return results;
 }

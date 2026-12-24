@@ -160,9 +160,10 @@ export function findSync(
   const gain = s.agc ? Math.min(Math.max(-std.syncLevel / syncDepth, 0.25), 4) : 1;
 
   const black = new Float32Array(lines);
-  let level = porch[0]!;
+  let level = blank;
   for (let l = 0; l < lines; l++) {
-    level += (porch[l]! - level) / 2;
+    // Broad pulses cover the back porch, so lines without a normal sync pulse keep the last level.
+    if (depth[l]! > enough) level += (porch[l]! - level) / 2;
     black[l] = s.clamp ? level : 0;
   }
 

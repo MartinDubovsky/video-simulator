@@ -135,6 +135,11 @@ describe('sync', () => {
     }
   });
 
+  it('keeps the black level through the vertical pulses', () => {
+    const { timing } = pass(PAL, colorBars(PAL));
+    expect(Math.max(...timing.black.map(Math.abs))).toBeLessThan(0.01);
+  });
+
   it('rolls and yields finite values without sync at 0 dB', () => {
     const { timing, picture } = pass(PAL, colorBars(PAL), { syncClip: 0, noise: noiseFromSnr(0) });
     expect(timing.verticalLock).toBe(false);

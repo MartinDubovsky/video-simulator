@@ -1,6 +1,21 @@
+// Layout matches `packView` in chain.ts.
 struct View {
-  // 0 = both fields woven, 1 = first field only, 2 = second field only, 3 = original picture
+  // 0 = both fields woven, 1 = first field, 2 = second field, 3 = original picture
   mode: u32,
+  // 0 = no scanlines, 1 = steady, 2 = interlaced
+  scan: u32,
+  // 1 = everything outside the picture is visible
+  full: u32,
+  // 1 = brighten the area outside the picture
+  reveal: u32,
+  x0: f32,
+  x1: f32,
+  row0: f32,
+  row1: f32,
+  strength: f32,
+  afterglow: f32,
+  // Screen pixels per picture row
+  pixelsPerRow: f32,
 }
 
 @group(0) @binding(2) var<storage, read> t: Timing;
@@ -17,33 +32,78 @@ fn fullscreen(@builtin(vertex_index) i: u32) -> VertexOut {
   return VertexOut(vec4f(xy.x * 2 - 1, 1 - xy.y * 2, 0, 1), xy);
 }
 
-// Decoded components at relative x on a picture row.
-fn raster(x: f32, row: u32) -> vec3f {
-  let first = select(p.firstLineB, p.firstLineA, row % 2u == p.firstRow);
-  let line = (first + row / 2u + u32(floor(t.vertical))) % p.lines;
+// Decoded colour at relative x on a row. Rows below 0 and above the picture lead into the vertical blanking.
+fn raster(x: f32, row: i32) -> vec3f {
+  let parity = row & 1;
+  let first = select(p.firstLineB, p.firstLineA, u32(parity) == p.firstRow);
+  let lines = i32(p.lines);
+  let line = u32((i32(first) + (row - parity) / 2 + i32(floor(t.vertical)) + 2 * lines) % lines);
   let scaled = line * p.total;
   let at = f32(scaled % p.lines) / f32(p.lines) + t.lines[line].offset + p.activeStart + x * p.activeSamples;
   let n = i32(scaled / p.lines) + i32(floor(at));
-  return mix(components[wrapped(n)].xyz, components[wrapped(n + 1)].xyz, fract(at));
+  let c = mix(components[wrapped(n)].xyz, components[wrapped(n + 1)].xyz, fract(at));
+  let b = c.x + c.y / 0.492;
+  let r = c.x + c.z / 0.877;
+  let g = (c.x - 0.299 * r - 0.114 * b) / 0.587;
+  let rgb = vec3f(r, g, b);
+  let outside = x < 0 || x >= 1 || row < 0 || row >= i32(p.rows);
+  if (outside && view.reveal == 1u) { return (rgb - p.syncLevel) * 0.5; }
+  return rgb;
+}
+
+fn firstParity() -> i32 { return i32(p.firstRow); }
+
+// The electron beam: every line of a field is a soft stripe that grows wider with brightness.
+// Stripes keep their energy, so the picture does not get darker. Works in linear light.
+fn beam(x: f32, y: f32, second: bool) -> vec3f {
+  let own = select(firstParity(), 1 - firstParity(), second);
+  let steady = view.scan == 1u;
+  let grid = select(own, firstParity(), steady);
+  let at = (y - 0.5 - f32(grid)) / 2.0;
+  // Too few pixels per line would turn the stripes into moire, so they soften instead.
+  let blur = 0.12 * smoothstep(0.36, 0.6, 0.5 / view.pixelsPerRow);
+  var sum = vec3f(0);
+  for (var j = -1; j <= 1; j++) {
+    let k = i32(round(at)) + j;
+    var c: vec3f;
+    if (steady && second) {
+      // This field lies half a line off the steady stripes; its two neighbours meet in the middle.
+      c = (raster(x, 2 * k + grid - 1) + raster(x, 2 * k + grid + 1)) / 2.0;
+    } else {
+      c = raster(x, 2 * k + own);
+    }
+    let light = pow(clamp(c, vec3f(0), vec3f(1)), vec3f(2.2));
+    let narrow = mix(vec3f(0.15), vec3f(0.24), light);
+    let width = sqrt(pow(mix(vec3f(0.5), narrow, view.strength), vec3f(2)) + blur);
+    let d = at - f32(k);
+    sum += light * exp(-d * d / (2.0 * width * width)) / (width * 2.5066283);
+  }
+  return sum;
 }
 
 @fragment
 fn display(in: VertexOut) -> @location(0) vec4f {
-  if (view.mode == 3u) { return vec4f(textureSampleLevel(original, originalSampler, in.uv, 0).rgb, 1); }
-  let y = in.uv.y * f32(p.rows);
-  var c: vec3f;
-  if (view.mode == 0u) {
-    c = raster(in.uv.x, min(u32(y), p.rows - 1u));
-  } else {
-    // One field: blend its two nearest lines, half a frame line apart from the other field.
-    let parity = select(1u - p.firstRow, p.firstRow, view.mode == 1u);
-    let k = clamp((y - 0.5 - f32(parity)) / 2.0, 0.0, f32(p.rows / 2u - 1u));
-    let k0 = u32(floor(k));
-    let k1 = min(k0 + 1u, p.rows / 2u - 1u);
-    c = mix(raster(in.uv.x, k0 * 2u + parity), raster(in.uv.x, k1 * 2u + parity), fract(k));
+  let x = mix(view.x0, view.x1, in.uv.x);
+  let y = mix(view.row0, view.row1, in.uv.y);
+  if (view.mode == 3u) {
+    let uv = vec2f(x, y / f32(p.rows));
+    let c = textureSampleLevel(original, originalSampler, uv, 0).rgb;
+    return vec4f(select(vec3f(0), c, all(uv >= vec2f(0)) && all(uv < vec2f(1))), 1);
   }
-  let b = c.x + c.y / 0.492;
-  let r = c.x + c.z / 0.877;
-  let g = (c.x - 0.299 * r - 0.114 * b) / 0.587;
-  return vec4f(r, g, b, 1);
+  if (view.scan > 0u) {
+    var light = beam(x, y, view.mode == 2u);
+    if (view.scan == 2u) {
+      light = (light + view.afterglow * beam(x, y, view.mode != 2u)) / (1.0 + view.afterglow);
+    }
+    return vec4f(pow(min(light, vec3f(1)), vec3f(1.0 / 2.2)), 1);
+  }
+  if (view.mode == 0u) { return vec4f(raster(x, i32(floor(y))), 1); }
+  // One field: blend its two nearest lines, half a frame line apart from the other field.
+  let parity = select(1 - firstParity(), firstParity(), view.mode == 1u);
+  var k = (y - 0.5 - f32(parity)) / 2.0;
+  if (view.full == 0u) { k = clamp(k, 0.0, f32(p.rows / 2u - 1u)); }
+  let row = i32(floor(k)) * 2 + parity;
+  let last = i32(p.rows) - 2 + parity;
+  let next = select(min(row + 2, last), row + 2, view.full == 1u);
+  return vec4f(mix(raster(x, row), raster(x, next), fract(k)), 1);
 }
