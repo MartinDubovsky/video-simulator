@@ -3,35 +3,36 @@
 
 @group(0) @binding(2) var<storage, read> signalIn: array<f32>;
 @group(0) @binding(3) var<storage, read_write> signalOut: array<f32>;
+// Phase of the FM carrier inside each block of 256 samples, and at the start of each block.
 @group(0) @binding(4) var<storage, read_write> phase: array<u32>;
-@group(0) @binding(5) var<storage, read_write> lineSum: array<u32>;
+@group(0) @binding(5) var<storage, read_write> blockPhase: array<u32>;
 @group(0) @binding(6) var<storage, read> envelope: array<f32>;
 @group(0) @binding(7) var<storage, read> motion: array<vec2f>;
-@group(0) @binding(8) var<storage, read> pairsIn: array<vec4f>;
-@group(0) @binding(9) var<storage, read_write> pairsOut: array<vec4f>;
+// Complex values, packed as two 16-bit floats. Colour is narrow, so every fourth sample is enough.
+@group(0) @binding(8) var<storage, read> carrierIn: array<u32>;
+@group(0) @binding(9) var<storage, read_write> carrierOut: array<u32>;
 @group(0) @binding(10) var<storage, read> demodulated: array<f32>;
+@group(0) @binding(11) var<storage, read_write> colorOut: array<u32>;
+@group(0) @binding(12) var<storage, read> colorIn: array<u32>;
 
 const TURN = 6.283185307;
 const ENVELOPE_STEP = 16u;
-
-fn lineStart(line: u32) -> u32 { return (line * TOTAL + LINES - 1u) / LINES; }
+const COLOR_STEP = 4u;
+const COLOR_COUNT = (TOTAL + COLOR_STEP - 1u) / COLOR_STEP;
+const BLOCKS = (TOTAL + GROUP - 1u) / GROUP;
 
 fn level(n: u32) -> f32 {
   let i = n / ENVELOPE_STEP;
   return mix(envelope[i], envelope[i + 1u], f32(n % ENVELOPE_STEP) / f32(ENVELOPE_STEP));
 }
 
-// Two independent normally distributed values.
-fn gaussian2(seed: u32, n: u32) -> vec2f {
-  let a = pcg(n ^ pcg(p.frame ^ pcg(seed)));
-  let b = pcg(a);
-  let radius = sqrt(-2.0 * log(f32((a >> 8u) + 1u) / 16777217.0));
-  let angle = TURN * f32(b >> 8u) / 16777216.0;
-  return radius * vec2f(cos(angle), sin(angle));
+// One value of tape noise for the carrier and one for the colour.
+fn tapeNoise(n: u32) -> vec2f {
+  return gaussian2(p.tapeSeed + 7919u * p.generation, n) * vec2f(p.tapeLumaNoise, p.tapeChromaNoise);
 }
 
 var<workgroup> signalWindow: array<f32, WIDE_WINDOW>;
-var<workgroup> pairWindow: array<vec4f, WIDE_WINDOW>;
+var<workgroup> scan: array<u32, GROUP>;
 
 // Real symmetric filter around place `c` of the window.
 fn filtered(filterStart: u32, c: u32) -> f32 {
@@ -42,84 +43,96 @@ fn filtered(filterStart: u32, c: u32) -> f32 {
 }
 
 // Luma with pre-emphasis becomes a phase step of the FM carrier, as a 32-bit fraction of a turn.
+// The steps are added up inside the block by a parallel prefix sum.
 @compute @workgroup_size(256)
 fn record(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
   for (var i = own; i < WIDE_WINDOW; i += GROUP) { signalWindow[i] = signalIn[windowSample(group.x, i, WIDE_MID)]; }
   workgroupBarrier();
   let n = group.x * GROUP + own;
-  let c = own + u32(WIDE_MID);
-  if (n >= TOTAL) { return; }
-  let y = filtered(TAPE_RECORD, c);
+  let y = filtered(TAPE_RECORD, own + u32(WIDE_MID));
   // 0 = sync tip, 1 = white. Recorders clip the overshoots of the pre-emphasis.
   let x = clamp((y - p.syncLevel) / (1.0 - p.syncLevel), -0.45, 1.7);
-  phase[n] = u32((p.tapeSync + x * p.tapeSwing) * 4294967296.0);
-}
-
-@compute @workgroup_size(16)
-fn integrate(@builtin(global_invocation_id) id: vec3u) {
-  let line = id.x;
-  if (line >= LINES) { return; }
-  var sum = 0u;
-  let end = lineStart(line + 1u);
-  for (var n = lineStart(line); n < end; n++) {
-    sum += phase[n];
-    phase[n] = sum;
+  scan[own] = select(0u, u32((p.tapeSync + x * p.tapeSwing) * 4294967296.0), n < TOTAL);
+  workgroupBarrier();
+  for (var d = 0u; d < 8u; d++) {
+    if (((own >> d) & 1u) == 1u) { scan[own] += scan[((own >> d) << d) - 1u]; }
+    workgroupBarrier();
   }
-  lineSum[line] = sum;
+  if (n < TOTAL) { phase[n] = scan[own]; }
+  if (own == GROUP - 1u) { blockPhase[group.x] = scan[own]; }
 }
 
-@compute @workgroup_size(1)
-fn joinLines() {
-  var sum = 0u;
-  for (var l = 0u; l < LINES; l++) {
-    let own = lineSum[l];
-    lineSum[l] = sum;
-    sum += own;
+var<workgroup> blocks: array<u32, BLOCKS>;
+
+// The same prefix sum over the blocks gives the phase at the start of each.
+@compute @workgroup_size(256)
+fn joinBlocks(@builtin(local_invocation_index) own: u32) {
+  for (var i = own; i < BLOCKS; i += GROUP) {
+    if (i == 0u) { blocks[i] = 0u; } else { blocks[i] = blockPhase[i - 1u]; }
   }
+  workgroupBarrier();
+  for (var d = 0u; d < 12u; d++) {
+    for (var i = own; i < BLOCKS; i += GROUP) {
+      if (((i >> d) & 1u) == 1u) { blocks[i] += blocks[((i >> d) << d) - 1u]; }
+    }
+    workgroupBarrier();
+  }
+  for (var i = own; i < BLOCKS; i += GROUP) { blockPhase[i] = blocks[i]; }
 }
 
-// xy = FM carrier from the heads, zw = colour at baseband. Both with noise and level losses.
-@compute @workgroup_size(256)
-fn readHeads(@builtin(global_invocation_id) id: vec3u) {
-  let n = id.x;
-  if (n >= TOTAL) { return; }
-  let angle = TURN * f32((phase[n] + lineSum[lineAt(n).line]) >> 8u) / 16777216.0;
-  let a = level(n);
-  let q = quarter(n);
-  let seed = p.tapeSeed + 7919u * p.generation;
-  let fm = a * vec2f(cos(angle), sin(angle)) + p.tapeLumaNoise * gaussian2(seed, n);
-  let color = 2.0 * a * signalIn[n] * vec2f(SIN4[q], COS4[q]) + p.tapeChromaNoise * gaussian2(seed ^ 0x2545f491u, n);
-  pairsOut[n] = vec4f(fm, color);
+fn carrierAt(n: u32) -> f32 {
+  let angle = TURN * f32((phase[n] + blockPhase[n / GROUP]) >> 8u) / 16777216.0;
+  return level(n) * cos(angle) + tapeNoise(n).x;
 }
 
+// The heads pick up a weak, noisy carrier. The filter keeps its band and only positive frequencies,
+// which makes the signal complex, ready for demodulation.
 @compute @workgroup_size(256)
-fn filterHeads(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
-  for (var i = own; i < WIDE_WINDOW; i += GROUP) { pairWindow[i] = pairsIn[windowSample(group.x, i, WIDE_MID)]; }
+fn readCarrier(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
+  for (var i = own; i < WIDE_WINDOW; i += GROUP) { signalWindow[i] = carrierAt(windowSample(group.x, i, WIDE_MID)); }
   workgroupBarrier();
   let n = group.x * GROUP + own;
   let c = own + u32(WIDE_MID);
   if (n >= TOTAL) { return; }
   let heads = TAPE_HEADS + u32(WIDE_MID);
-  let chroma = TAPE_CHROMA + u32(WIDE_MID);
-  let middle = pairWindow[c];
-  var fm = wide[heads].x * middle.xy;
-  var color = wide[chroma].x * middle.zw;
+  var fm = vec2f(wide[heads].x * signalWindow[c], 0);
   for (var k = 1u; k <= u32(WIDE_MID); k++) {
-    let after = pairWindow[c + k];
-    let before = pairWindow[c - k];
     // The real part of the filter is even, the imaginary part odd.
-    let h = wide[heads + k];
-    let odd = after.xy - before.xy;
-    fm += h.x * (after.xy + before.xy) + h.y * vec2f(-odd.y, odd.x);
-    color += wide[chroma + k].x * (after.zw + before.zw);
+    let after = signalWindow[c + k];
+    let before = signalWindow[c - k];
+    fm += wide[heads + k] * vec2f(after + before, after - before);
   }
-  pairsOut[n] = vec4f(fm, color);
+  carrierOut[n] = pack2x16float(fm);
+}
+
+fn colorSignalAt(n: u32) -> f32 { return level(n) * signalIn[n] + tapeNoise(n).y; }
+
+// Colour, shifted down to zero frequency. At four samples per cycle the subcarrier is 1, 0, -1, 0, so even
+// neighbours only meet one of its phases and odd neighbours the other.
+@compute @workgroup_size(64)
+fn readColor(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
+  for (var i = own; i < WIDE_WINDOW; i += 64u) { signalWindow[i] = colorSignalAt(windowSample(group.x, i, WIDE_MID)); }
+  workgroupBarrier();
+  let n = group.x * GROUP + own * COLOR_STEP;
+  if (n >= TOTAL) { return; }
+  let c = own * COLOR_STEP + u32(WIDE_MID);
+  let h = TAPE_CHROMA + u32(WIDE_MID);
+  var even = wide[h].x * signalWindow[c];
+  var odd = 0.0;
+  var sign = 1.0;
+  for (var k = 1u; k <= u32(WIDE_MID); k += 2u) {
+    odd += sign * wide[h + k].x * (signalWindow[c + k] - signalWindow[c - k]);
+    sign = -sign;
+    if (k < u32(WIDE_MID)) { even += sign * wide[h + k + 1u].x * (signalWindow[c + k + 1u] + signalWindow[c - k - 1u]); }
+  }
+  let q = quarter(n);
+  colorOut[n / COLOR_STEP] = pack2x16float(2.0 * vec2f(even * SIN4[q] + odd * COS4[q], even * COS4[q] - odd * SIN4[q]));
 }
 
 // Limiter and frequency demodulator: only the angle between neighbouring samples matters.
 fn demodulate(n: u32) -> f32 {
-  let a = pairsIn[n].xy;
-  let b = pairsIn[wrapped(i32(n) - 1)].xy;
+  let a = unpack2x16float(carrierIn[n]);
+  let b = unpack2x16float(carrierIn[wrapped(i32(n) - 1)]);
   let turns = atan2(a.y * b.x - a.x * b.y, a.x * b.x + a.y * b.y) / TURN;
   let x = (fract(turns) - p.tapeSync) / p.tapeSwing;
   return clamp(p.syncLevel + x * (1.0 - p.syncLevel), -3.0, 4.0);
@@ -130,13 +143,15 @@ fn deemphasize(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
   for (var i = own; i < WIDE_WINDOW; i += GROUP) { signalWindow[i] = demodulate(windowSample(group.x, i, WIDE_MID)); }
   workgroupBarrier();
   let n = group.x * GROUP + own;
-  let c = own + u32(WIDE_MID);
-  if (n < TOTAL) { signalOut[n] = filtered(TAPE_PLAY, c); }
+  if (n < TOTAL) { signalOut[n] = filtered(TAPE_PLAY, own + u32(WIDE_MID)); }
 }
 
-fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
-  return b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
+fn curve(t: f32) -> vec4f {
+  // Weights of a cubic through four neighbours.
+  return 0.5 * vec4f(-t + 2.0 * t * t - t * t * t, 2.0 - 5.0 * t * t + 3.0 * t * t * t, t + 4.0 * t * t - 3.0 * t * t * t, t * t * t - t * t);
 }
+
+fn color(i: i32) -> vec2f { return unpack2x16float(colorIn[clamp(i, 0, i32(COLOR_COUNT) - 1)]); }
 
 // Reads luma and colour at the moment the tape really passes, fills dropouts, and builds composite again.
 @compute @workgroup_size(256)
@@ -153,10 +168,13 @@ fn assemble(@builtin(global_invocation_id) id: vec3u) {
   if (p.dropoutCompensation == 1u) {
     for (var i = 0; i < 4 && level(wrapped(source)) < 0.3; i++) { source -= p.combDelay; }
   }
-  let y = cubic(
+  let y = dot(curve(t), vec4f(
     demodulated[wrapped(source - 1)], demodulated[wrapped(source)],
-    demodulated[wrapped(source + 1)], demodulated[wrapped(source + 2)], t);
-  let c = mix(pairsIn[wrapped(source)].zw, pairsIn[wrapped(source + 1)].zw, t);
+    demodulated[wrapped(source + 1)], demodulated[wrapped(source + 2)]));
+  let place = wrapped(source);
+  let i = i32(place / COLOR_STEP);
+  let w = curve((f32(place % COLOR_STEP) + t) / f32(COLOR_STEP));
+  let c = w.x * color(i - 1) + w.y * color(i) + w.z * color(i + 1) + w.w * color(i + 2);
   let turned = vec2f(c.x * cos(m.y) - c.y * sin(m.y), c.x * sin(m.y) + c.y * cos(m.y));
   let q = quarter(n);
   signalOut[n] = y + turned.x * SIN4[q] + turned.y * COS4[q];

@@ -7,14 +7,17 @@ import { NTSC, PAL, lineStart } from '../signal/standards';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
 import { AudioStore } from './audio-store';
-import { BLOCKS, toDisplay, toSettings } from './controls';
+import { advise, describe, runBenchmark, verdict } from './benchmark';
+import type { Measurement } from './benchmark';
+import { BLOCKS, activeStages, toDisplay, toSettings } from './controls';
 import type { Block, Control, Values } from './controls';
 import { exportVideo } from './exporter';
 import { Fullscreen } from './fullscreen';
+import { CHAIN, HELP } from './help';
 import { LiveSound } from './live-sound';
 import { Player } from './player';
-import type { PlayerOptions } from './player';
-import { PRESETS, applyPreset, mergeStored, presetValues, recall, remember } from './presets';
+import type { PlayerOptions, PlayerStats } from './player';
+import { PRESETS, applyPreset, isActive, mergeStored, presetValues, recall, remember } from './presets';
 import type { Preset } from './presets';
 import { fileSource, patternSource } from './source';
 import type { Source } from './source';
@@ -48,7 +51,8 @@ let player: Player | undefined;
 /** The opened video file. Patterns and photos have none. */
 let videoFile: File | undefined;
 let audio: AudioStore | undefined;
-let exporting = false;
+/** The GPU is busy with an export or the device test. */
+let busy = false;
 const sound = new LiveSound();
 
 const standard = (): Standard => (values.std === 'NTSC' ? NTSC : PAL);
@@ -58,6 +62,8 @@ const options = (): PlayerOptions => ({
   motion: values.motion === 'video' ? 'video' : 'film',
   fit: values.fit === 'letterbox' ? 'letterbox' : 'crop',
   display: toDisplay(values),
+  quality: values.quality === 'fast' || values.quality === 'exact' ? values.quality : 'auto',
+  probing: probe !== 'none',
 });
 
 function say(text: string): void {
@@ -154,7 +160,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-pattern]').forEach((button) 
 
 let resume = false;
 document.addEventListener('visibilitychange', () => {
-  if (exporting) return;
+  if (busy) return;
   if (document.hidden) {
     resume = player?.playing ?? false;
     void setPlaying(false);
@@ -202,7 +208,7 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   if (e.key === 'Escape' && fullscreen.active) void fullscreen.toggle();
   // Typing a preset name must not switch anything.
-  if (e.key.toLowerCase() === 'f' && !(e.target as Element).matches('input[type=text], select')) void fullscreen.toggle();
+  if (e.key.toLowerCase() === 'f' && !(e.target as Element).matches('input[type=text], select') && !help.open) void fullscreen.toggle();
 });
 
 // ---- Controls ----
@@ -276,6 +282,19 @@ function buildControl(c: Control): HTMLElement {
   return row;
 }
 
+/** Signal, method and effect of one block, from help.ts. */
+function explanation(id: string): HTMLElement {
+  const list = document.createElement('dl');
+  const { signal, how, see } = HELP[id]!;
+  for (const [term, text] of [['Signal', signal], ['Simulation', how], ['Look for', see]] as const) {
+    list.append(
+      Object.assign(document.createElement('dt'), { textContent: term }),
+      Object.assign(document.createElement('dd'), { textContent: text }),
+    );
+  }
+  return list;
+}
+
 function renderBlock(block: Block): HTMLElement {
   const element = document.createElement('section');
   element.className = 'block';
@@ -300,6 +319,11 @@ function renderBlock(block: Block): HTMLElement {
   }
   element.append(help);
   if (block.controls.length) element.append(body);
+  if (HELP[block.id]) {
+    const details = document.createElement('details');
+    details.append(Object.assign(document.createElement('summary'), { textContent: 'How it works' }), explanation(block.id));
+    element.append(details);
+  }
   return element;
 }
 
@@ -335,6 +359,13 @@ function updateVisibility(): void {
     pointSelect.value = 'cable';
     point = 'cable';
   }
+  const stages = activeStages(values);
+  get('in-use').querySelector('p')!.textContent =
+    stages.length ? `In use: ${stages.join(' · ')}` : 'In use: nothing, the signal is clean';
+  document.querySelectorAll<HTMLElement>('.card').forEach((card) => {
+    const preset = cards.get(card);
+    if (preset) card.firstElementChild!.setAttribute('aria-pressed', String(isActive(preset, values)));
+  });
   lineInput.max = String(standard().activeRows - 1);
   const { aspect } = rasterWindow(standard(), toDisplay(values));
   document.querySelector<HTMLElement>('.view')!.style.setProperty('--aspect', String(aspect));
@@ -342,7 +373,10 @@ function updateVisibility(): void {
 }
 
 function selectTab(section: string): void {
-  if (innerWidth < 900) document.querySelector('.sections')!.scrollTop = 0;
+  const wide = innerWidth >= 900;
+  // On a desktop all sections are open, so a tab is a shortcut to its place.
+  if (wide) document.querySelector(`[data-section="${section}"]`)?.scrollIntoView();
+  else document.querySelector('.sections')!.scrollTop = 0;
   document.querySelectorAll<HTMLElement>('[data-section]').forEach((p) =>
     p.classList.toggle('current', p.dataset.section === section));
   document.querySelectorAll<HTMLElement>('[data-tab]').forEach((t) =>
@@ -361,11 +395,14 @@ get('reset').addEventListener('click', () => usePreset(PRESETS[0]!));
 
 // ---- Presets and mode ----
 
+/** Which preset a card on the page stands for. */
+const cards = new WeakMap<HTMLElement, Preset>();
 let own: Preset[] = recall<Preset[]>('presets', []);
 
 function presetCard(preset: Preset, onDelete?: () => void): HTMLElement {
   const card = document.createElement('div');
   card.className = 'card';
+  cards.set(card, preset);
   const use = document.createElement('button');
   use.type = 'button';
   use.append(
@@ -390,6 +427,7 @@ function renderPresets(): void {
     remember('presets', own);
     renderPresets();
   })));
+  updateVisibility();
 }
 
 get<HTMLFormElement>('save-preset').addEventListener('submit', (e) => {
@@ -402,6 +440,13 @@ get<HTMLFormElement>('save-preset').addEventListener('submit', (e) => {
   input.value = '';
   input.blur();
   renderPresets();
+});
+
+get('open-lab').addEventListener('click', () => {
+  document.querySelector<HTMLInputElement>('input[name=mode][value=lab]')!.checked = true;
+  setMode('lab');
+  // Straight to the stage that does the most.
+  selectTab(values['tape.on'] ? 'tape' : values['channel.on'] ? 'channel' : 'impairments');
 });
 
 function setMode(mode: string): void {
@@ -433,7 +478,7 @@ exportButton.addEventListener('click', async () => {
     error.hidden = false;
     return;
   }
-  exporting = true;
+  busy = true;
   abort = new AbortController();
   exportButton.hidden = true;
   get('export-progress').hidden = false;
@@ -467,7 +512,7 @@ exportButton.addEventListener('click', async () => {
       error.hidden = false;
     }
   }
-  exporting = false;
+  busy = false;
   get('export-progress').hidden = true;
   exportButton.hidden = false;
   await player.resume();
@@ -491,6 +536,140 @@ exportSave.addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 });
 
+// ---- Performance ----
+
+const benchmarkButton = get<HTMLButtonElement>('benchmark');
+let benchmarkAbort: AbortController | undefined;
+let benchmarkText = '';
+
+function showBenchmark({ gpu, results }: { gpu: string; results: Measurement[] }): void {
+  benchmarkText = describe(gpu, results);
+  get('benchmark-results').querySelector('tbody')!.replaceChildren(...results.map((r) => {
+    const row = document.createElement('tr');
+    row.dataset.verdict = verdict(r.ms);
+    for (const text of [r.name, `${r.ms.toFixed(1)} ms`, verdict(r.ms)]) {
+      row.append(Object.assign(document.createElement('td'), { textContent: text }));
+    }
+    return row;
+  }));
+  get('benchmark-advice').textContent = advise(results);
+  for (const id of ['benchmark-advice', 'benchmark-results', 'benchmark-note', 'benchmark-copy']) get(id).hidden = false;
+  benchmarkButton.textContent = 'Test again';
+}
+
+benchmarkButton.addEventListener('click', async () => {
+  if (!player || busy) return;
+  const error = get('benchmark-error');
+  error.hidden = true;
+  busy = true;
+  benchmarkAbort = new AbortController();
+  benchmarkButton.hidden = true;
+  get('benchmark-progress').hidden = false;
+  const wasPlaying = player.playing;
+  await setPlaying(false);
+  player.suspend();
+  try {
+    const outcome = await runBenchmark({
+      signal: benchmarkAbort.signal,
+      onProgress(name, share) {
+        get<HTMLProgressElement>('benchmark-bar').value = share;
+        get('benchmark-status').textContent = name;
+      },
+    });
+    showBenchmark(outcome);
+    remember('benchmark', outcome);
+  } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'AbortError')) {
+      error.textContent = `The test failed. ${e instanceof Error ? e.message : String(e)}`;
+      error.hidden = false;
+    }
+  }
+  busy = false;
+  get('benchmark-progress').hidden = true;
+  benchmarkButton.hidden = false;
+  await player.resume();
+  await setPlaying(wasPlaying);
+});
+get('benchmark-cancel').addEventListener('click', () => benchmarkAbort?.abort());
+get('benchmark-copy').addEventListener('click', async () => {
+  const button = get('benchmark-copy');
+  try {
+    await navigator.clipboard.writeText(benchmarkText);
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy details'), 1500);
+  } catch {
+    window.prompt('Copy the details:', benchmarkText);
+  }
+});
+
+setInterval(() => {
+  if (!player || busy) return;
+  const line = get('live-rate');
+  const load = get<HTMLMeterElement>('live-load');
+  if (!player.playing) {
+    line.textContent = 'Not playing.';
+    load.value = 0;
+    return;
+  }
+  const { rate, wanted, frameMs, fast } = player.stats;
+  const share = (frameMs * wanted) / 1000;
+  load.value = Math.min(1, share);
+  line.textContent = `Now ${Math.min(rate, wanted).toFixed(0)} of ${wanted.toFixed(0)} frames/s, ${frameMs.toFixed(0)} ms per frame`
+    + `${fast ? '. Preview is Fast.' : '.'}`;
+}, 500);
+
+function onSlow({ rate, wanted, fast }: PlayerStats): void {
+  const numbers = `${rate.toFixed(0)} of ${wanted.toFixed(0)} frames/s`;
+  const text = !fast
+    ? `This device cannot keep up (${numbers}). Try preview quality Fast.`
+    : values.quality === 'auto' && !player!.stalled
+      ? `This device could not keep up (${numbers}), so the preview now computes one field. Export stays exact.`
+      : `This device cannot keep up (${numbers}). Fewer tape copies help most. Sound and export are not affected.`;
+  say(text);
+  setTimeout(() => {
+    if (message.textContent === text) say('');
+  }, 8000);
+}
+
+// ---- Help ----
+
+const help = get<HTMLDialogElement>('help');
+
+function renderHelp(): void {
+  get('help-chain').replaceChildren(...CHAIN.map((stage) => {
+    const item = document.createElement('li');
+    const add = (tag: string, text: string, className = '') =>
+      item.append(Object.assign(document.createElement(tag), { textContent: text, className }));
+    add('strong', stage.name);
+    add('span', stage.text);
+    add('span', `→ ${stage.output}`, 'output');
+    if (stage.probe) add('span', `Probe: ${stage.probe}`, 'where');
+    return item;
+  }));
+  const titles = { source: 'Source', encoder: 'Encoder', tape: 'VHS', impairments: 'Impairments', channel: 'TV channel', decoder: 'Decoder', display: 'Display' };
+  get('help-entries').replaceChildren(...Object.entries(titles).flatMap(([section, title]) => {
+    const blocks = BLOCKS.filter((b) => b.section === section && HELP[b.id]);
+    return [
+      Object.assign(document.createElement('h4'), { textContent: title }),
+      ...blocks.map((b) => {
+        const details = document.createElement('details');
+        details.classList.toggle('active', section !== 'decoder' && values[`${b.id}.on`] === true);
+        details.append(Object.assign(document.createElement('summary'), { textContent: b.title }), explanation(b.id));
+        return details;
+      }),
+    ];
+  }));
+}
+
+document.querySelectorAll('.open-help').forEach((button) => button.addEventListener('click', () => {
+  renderHelp();
+  help.showModal();
+}));
+get('close-help').addEventListener('click', () => help.close());
+help.addEventListener('click', (e) => {
+  if (e.target === help) help.close(); // the dimmed area around it
+});
+
 // ---- Probes ----
 
 function updateLine(): void {
@@ -511,7 +690,7 @@ function selectProbe(): void {
   // The vectorscope needs decoded colour, so it has no choice of a point.
   get('points').hidden = probe === 'vectors' || probe === 'none';
   updateLine();
-  player?.refresh();
+  player?.update(options());
 }
 document.querySelectorAll('input[name=probe]').forEach((i) => i.addEventListener('change', selectProbe));
 pointSelect.addEventListener('change', selectProbe);
@@ -524,7 +703,6 @@ const PROBE_INTERVAL_MS = 80;
 let probing = false;
 let again = false;
 let lastProbe = 0;
-let frames: number[] = [];
 
 /** Line of the frame that carries a picture row. */
 const rowLine = (std: Standard, row: number) =>
@@ -564,19 +742,16 @@ async function readProbe(chain: Chain): Promise<void> {
     drawVectors(probeCanvas, await chain.readSignal('decoder', ranges));
   }
   const timing = await chain.readTiming();
-  const now = performance.now();
-  frames = frames.filter((t) => now - t < 1000);
   readout.textContent = [
     timing.verticalLock ? 'Sync locked' : 'Sync lost',
     timing.color ? 'colour on' : 'colour off',
     `gain ${timing.gain.toFixed(2)}×`,
-    player?.playing ? `${frames.length} frames/s` : 'frozen',
+    player?.playing ? `${Math.min(player.stats.rate, std.frameRate).toFixed(0)} frames/s` : 'frozen',
   ].join(' · ');
 }
 
 function onFrame(chain: Chain): void {
   const now = performance.now();
-  frames.push(now);
   if (probing) {
     again = !player?.playing;
     return;
@@ -599,11 +774,14 @@ function onFrame(chain: Chain): void {
 async function start(): Promise<void> {
   renderControls();
   renderPresets();
+  const stored = recall<{ gpu: string; results: Measurement[] } | null>('benchmark', null);
+  if (stored?.results?.length) showBenchmark(stored);
   if (innerWidth < 900) document.querySelector<HTMLInputElement>('input[name=probe][value=none]')!.checked = true;
   const mode = recall<string>('mode', 'lab') === 'studio' ? 'studio' : 'lab';
   document.querySelector<HTMLInputElement>(`input[name=mode][value=${mode}]`)!.checked = true;
   selectTab('presets');
   setMode(mode);
+  if (location.hash === '#performance') selectTab('performance');
   void setSound(false);
   if (!navigator.gpu) {
     say('This browser has no WebGPU. Use Safari on iOS 26 or newer, or a current desktop Chrome or Edge.');
@@ -615,6 +793,7 @@ async function start(): Promise<void> {
     sound.tone = values['tone.on'] === true;
     player.onFrame = onFrame;
     player.onError = say;
+    player.onSlow = onSlow;
     usePattern('bars');
     await player.start();
     await setPlaying(true);

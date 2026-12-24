@@ -5,7 +5,7 @@ import type { Standard } from '../signal/standards';
 
 export type Value = number | string | boolean;
 export type Values = Record<string, Value>;
-export type Section = 'source' | 'encoder' | 'tape' | 'impairments' | 'channel' | 'decoder' | 'display';
+export type Section = 'source' | 'encoder' | 'tape' | 'impairments' | 'channel' | 'decoder' | 'display' | 'performance';
 
 /** Shown only while another setting has this value. */
 type When = readonly [id: string, value: Value];
@@ -259,6 +259,11 @@ export const BLOCKS: readonly Block[] = [
       { ...range('afterglow', 'Afterglow of the previous field', 35, 0, 100, 1, '%'), when: ['scanMode', 'interlaced'] },
     ],
   },
+  {
+    section: 'performance', id: 'preview', title: 'Preview quality',
+    help: 'Auto computes everything exactly and switches to Fast when the device falls behind. Fast computes one of the two fields, so half the lines. Export is always exact.',
+    controls: [choice('quality', 'Quality', 'auto', ['auto', 'Auto'], ['exact', 'Exact'], ['fast', 'Fast'])],
+  },
 ];
 
 /** Default of every control, and of every block switch under `<block>.on`. */
@@ -281,6 +286,24 @@ export function toDisplay(v: Values): DisplaySettings {
     strength: Number(v.scanStrength) / 100,
     afterglow: Number(v.afterglow) / 100,
   };
+}
+
+/** Names of the stages that change the signal right now, for a short summary. */
+export function activeStages(v: Values): string[] {
+  const base = defaults();
+  const changed = (section: Section) =>
+    BLOCKS.some((b) => b.section === section && b.controls.some((c) => v[c.id] !== base[c.id]))
+    || BLOCKS.some((b) => b.section === section && b.on !== undefined && v[`${b.id}.on`] !== b.on);
+  const list: string[] = [];
+  if (changed('encoder')) list.push('Encoder adjusted');
+  if (v['tape.on'] === true) {
+    const copies = Number(v.generations);
+    list.push(`VHS ${v.tapeSpeed}${copies > 1 ? `, ${copies} copies` : ''}`);
+  }
+  for (const b of BLOCKS) if (b.section === 'impairments' && v[`${b.id}.on`] === true) list.push(b.title);
+  if (v['channel.on'] === true) list.push('TV channel');
+  if (changed('decoder')) list.push('Decoder adjusted');
+  return list;
 }
 
 /** Turns what the user sees into what the signal chain needs. */

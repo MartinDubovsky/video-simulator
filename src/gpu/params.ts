@@ -19,8 +19,12 @@ export interface ChainSettings {
 type Kind = 'u32' | 'i32' | 'f32';
 type Fields = Record<string, [Kind, number]>;
 
+/** Lines to compute for the first field alone: its picture, the lines around it and room for the filters. */
+export const activeLines = (std: Standard, oneField: boolean): number =>
+  oneField ? std.firstLine[0] + std.activeRows / 2 + 6 : std.lines;
+
 /** The single source of the uniform layout: the WGSL struct is generated from the same list. */
-function fields(std: Standard, frame: number, s: ChainSettings, generation: number): Fields {
+function fields(std: Standard, frame: number, s: ChainSettings, generation: number, oneField: boolean): Fields {
   const { encoder: e, tape: t, impairments: i, channel: c, decoder: d } = s;
   const { sync, white } = tapeCarrier(std);
   const swing = white - sync;
@@ -30,11 +34,15 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
   const echo = 2 * Math.PI * (c.echoPhase / 360 + ((c.echoDrift * frame) / std.frameRate) % 1);
   const carrier = phaseStep(i.carrierHz, std);
   const hum = phaseStep(i.humHz, std);
+  const hue = std.name === 'NTSC' ? (d.hue * Math.PI) / 180 : 0;
   const flag = (on: boolean) => ['u32', +on] as [Kind, number];
   return {
     total: ['u32', std.samplesPerFrame],
     lines: ['u32', std.lines],
     frame: ['u32', frame],
+    activeLines: ['u32', activeLines(std, oneField)],
+    // Without vertical lock the picture rolls through the lines that were computed.
+    rollLines: ['u32', oneField ? Math.ceil(std.lines / 2) : std.lines],
     pal: flag(std.name === 'PAL'),
     rows: ['u32', std.activeRows],
     firstLineA: ['u32', std.firstLine[0]],
@@ -75,7 +83,8 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
     limitBandwidth: flag(i.bandwidth > 0),
     comb: flag(d.separation === 'comb'),
     delayLine: flag(d.palMode === 'delay-line'),
-    hue: ['f32', std.name === 'NTSC' ? (d.hue * Math.PI) / 180 : 0],
+    hueCos: ['f32', Math.cos(hue)],
+    hueSin: ['f32', Math.sin(hue)],
     agc: flag(d.agc),
     colorKiller: flag(d.colorKiller),
     clampBlack: flag(d.clamp),
@@ -85,8 +94,9 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
     generation: ['u32', generation],
     tapeSync: ['f32', sync / std.sampleRate],
     tapeSwing: ['f32', swing / std.sampleRate],
-    tapeLumaNoise: ['f32', noise.luma],
-    tapeChromaNoise: ['f32', noise.chroma],
+    // `tapeNoise` is meant per complex part; the tape signal is real.
+    tapeLumaNoise: ['f32', noise.luma * Math.SQRT1_2],
+    tapeChromaNoise: ['f32', noise.chroma * Math.SQRT1_2],
     tapeSeed: ['u32', t.seed],
     dropoutCompensation: flag(t.dropoutCompensation),
     blankingCarrier: ['f32', blanking],
@@ -105,8 +115,8 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
   };
 }
 
-export function packParams(std: Standard, frame: number, s: ChainSettings, generation = 0): ArrayBuffer {
-  const list = Object.values(fields(std, frame, s, generation));
+export function packParams(std: Standard, frame: number, s: ChainSettings, generation = 0, oneField = false): ArrayBuffer {
+  const list = Object.values(fields(std, frame, s, generation, oneField));
   const buffer = new ArrayBuffer(Math.ceil(list.length / 4) * 16);
   const view = new DataView(buffer);
   list.forEach(([kind, value], i) => {
@@ -118,6 +128,6 @@ export function packParams(std: Standard, frame: number, s: ChainSettings, gener
 }
 
 export function paramsStruct(std: Standard, s: ChainSettings): string {
-  const members = Object.entries(fields(std, 0, s, 0)).map(([name, [kind]]) => `  ${name}: ${kind},`);
+  const members = Object.entries(fields(std, 0, s, 0, false)).map(([name, [kind]]) => `  ${name}: ${kind},`);
   return `struct Params {\n${members.join('\n')}\n}\n`;
 }

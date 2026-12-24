@@ -56,16 +56,25 @@ fn findPulses(@builtin(global_invocation_id) id: vec3u) {
   t.lines[line].candidate = f32(start + found) + fine - ideal;
 }
 
+// The stages that look at all lines run in one group: many threads fetch the lines into shared memory,
+// then one of them walks through it. Fetching line by line from a single thread would take far longer.
+const TEAM = 64u;
+var<workgroup> pulses: array<vec2f, LINES>;
+
 // Stage 2, once: the horizontal flywheel.
-@compute @workgroup_size(1)
-fn runFlywheel() {
+@compute @workgroup_size(TEAM)
+fn runFlywheel(@builtin(local_invocation_index) own: u32) {
+  for (var l = own; l < p.activeLines; l += TEAM) { pulses[l] = vec2f(t.lines[l].depth, t.lines[l].candidate); }
+  workgroupBarrier();
+  if (own != 0u) { return; }
   var sum = 0.0;
-  for (var l = 0u; l < LINES; l++) { sum += t.lines[l].depth; }
-  t.enough = 0.6 * sum / f32(LINES);
+  for (var l = 0u; l < p.activeLines; l++) { sum += pulses[l].x; }
+  let enough = 0.6 * sum / f32(p.activeLines);
+  t.enough = enough;
   var phase = t.phase;
-  for (var l = 0u; l < LINES; l++) {
-    if (t.lines[l].depth > t.enough) {
-      let error = t.lines[l].candidate - phase;
+  for (var l = 0u; l < p.activeLines; l++) {
+    if (pulses[l].x > enough) {
+      let error = pulses[l].y - phase;
       phase += (error - period() * round(error / period())) / p.flywheel;
     }
     t.lines[l].offset = phase;
@@ -97,89 +106,117 @@ fn measureLines(@builtin(global_invocation_id) id: vec3u) {
   t.lines[line].halfB = mean(start + i32(floor(half * 1.2)), count);
 }
 
-var<private> blank: f32;
-var<private> syncDepth: f32;
+struct Sums { porch: f32, tip: f32, count: f32, burst: vec2f, alternating: vec2f }
+struct Best { score: f32, line: u32 }
+
+// Porch level and burst of every line; a porch of NO_PULSE marks lines without a normal sync pulse.
+const NO_PULSE = 1e9;
+var<workgroup> lineData: array<f32, LINES * 3u>;
+var<workgroup> low: array<f32, LINES * 2u>;
+var<workgroup> partial: array<Sums, TEAM>;
+var<workgroup> bests: array<Best, TEAM>;
 
 fn lowness(half: u32) -> f32 {
-  let k = half % (LINES * 2u);
-  let v = select(t.lines[k / 2u].halfA, t.lines[k / 2u].halfB, k % 2u == 1u);
-  return clamp((blank - v) / syncDepth, 0.0, 1.0);
-}
-
-fn reference(line: u32) -> vec2f {
-  let u = t.lines[line].burstU;
-  let v = t.lines[line].burstV;
-  if (!PAL) { return vec2f(-u, -v); }
-  let sign = t.lines[line].vSign;
-  return 0.70710678 * vec2f(-u + sign * v, -v - sign * u);
+  let total = LINES * 2u;
+  return low[half - select(0u, total, half >= total)];
 }
 
 // Stage 4, once: vertical position, gain, black level and colour reference.
-@compute @workgroup_size(1)
-fn settle() {
-  var tip = 0.0;
-  var count = 0.0;
-  for (var l = 0u; l < LINES; l++) {
-    if (t.lines[l].depth > t.enough) {
-      blank += t.lines[l].porch;
-      tip += t.lines[l].tip;
-      count += 1.0;
+@compute @workgroup_size(TEAM)
+fn settle(@builtin(local_invocation_index) own: u32) {
+  var mine = Sums();
+  for (var l = own; l < p.activeLines; l += TEAM) {
+    let porch = t.lines[l].porch;
+    let burst = vec2f(t.lines[l].burstU, t.lines[l].burstV);
+    let good = t.lines[l].depth > t.enough;
+    if (good) {
+      mine.porch += porch;
+      mine.tip += t.lines[l].tip;
+      mine.count += 1.0;
     }
+    mine.burst += burst;
+    mine.alternating += select(-1.0, 1.0, l % 2u == 0u) * burst;
+    lineData[l * 3u] = select(NO_PULSE, porch, good);
+    lineData[l * 3u + 1u] = burst.x;
+    lineData[l * 3u + 2u] = burst.y;
   }
-  blank /= max(count, 1.0);
-  syncDepth = max(blank - tip / max(count, 1.0), 0.04);
+  partial[own] = mine;
+  workgroupBarrier();
+  var all = Sums();
+  for (var i = 0u; i < TEAM; i++) {
+    all.porch += partial[i].porch;
+    all.tip += partial[i].tip;
+    all.count += partial[i].count;
+    all.burst += partial[i].burst;
+    all.alternating += partial[i].alternating;
+  }
+  let blank = all.porch / max(all.count, 1.0);
+  let syncDepth = max(blank - all.tip / max(all.count, 1.0), 0.04);
 
+  for (var l = own; l < LINES; l += TEAM) {
+    let known = l < p.activeLines;
+    low[l * 2u] = select(0.0, clamp((blank - t.lines[l].halfA) / syncDepth, 0.0, 1.0), known);
+    low[l * 2u + 1u] = select(0.0, clamp((blank - t.lines[l].halfB) / syncDepth, 0.0, 1.0), known);
+  }
+  workgroupBarrier();
   let total = LINES * 2u;
-  let pulses = p.verticalPulses;
-  var bestScore = -1e9;
-  var bestLine = 0u;
-  for (var l = 0u; l < LINES; l++) {
+  let count = p.verticalPulses;
+  let fields = select(2u, 1u, p.activeLines < LINES);
+  var best = Best(-1e9, 0u);
+  for (var l = own; l < p.activeLines; l += TEAM) {
     var score = 0.0;
-    for (var field = 0u; field < 2u; field++) {
+    for (var field = 0u; field < fields; field++) {
       let start = l * 2u + select(p.broadA, p.broadB, field == 1u);
-      for (var j = 0u; j < pulses; j++) {
-        let k = start + j;
-        score += lowness(k) - (lowness(k + total - pulses) + lowness(k + pulses)) / 2.0;
+      for (var j = 0u; j < count; j++) {
+        let k = (start + j) % total;
+        score += lowness(k) - (lowness(k + total - count) + lowness(k + count)) / 2.0;
       }
     }
-    score /= f32(2u * pulses);
-    if (score > bestScore) {
-      bestScore = score;
-      bestLine = l;
-    }
+    score /= f32(fields * count);
+    if (score > best.score) { best = Best(score, l); }
   }
-  t.verticalLock = select(0.0, 1.0, bestScore > VERTICAL_THRESHOLD);
-  if (bestScore > VERTICAL_THRESHOLD) {
-    t.vertical = f32(bestLine);
+  bests[own] = best;
+  workgroupBarrier();
+  if (own != 0u) { return; }
+
+  for (var i = 1u; i < TEAM; i++) {
+    let other = bests[i];
+    if (other.score > best.score || (other.score == best.score && other.line < best.line)) { best = other; }
+  }
+  t.verticalLock = select(0.0, 1.0, best.score > VERTICAL_THRESHOLD);
+  if (best.score > VERTICAL_THRESHOLD) {
+    t.vertical = f32(best.line);
   } else {
-    let lines = f32(LINES);
+    let lines = f32(p.rollLines);
     let rolled = t.vertical + p.roll;
     t.vertical = rolled - lines * floor(rolled / lines);
   }
   t.gain = select(1.0, clamp(-p.syncLevel / syncDepth, 0.25, 4.0), p.agc == 1u);
 
-  var level = blank;
-  var sum = vec2f(0);
-  var alternating = vec2f(0);
-  for (var l = 0u; l < LINES; l++) {
-    if (t.lines[l].depth > t.enough) { level += (t.lines[l].porch - level) / 2.0; }
-    t.lines[l].black = select(0.0, level, p.clampBlack == 1u);
-    let burst = vec2f(t.lines[l].burstU, t.lines[l].burstV);
-    sum += burst;
-    alternating += select(-1.0, 1.0, l % 2u == 0u) * burst;
-  }
-  let parity = select(-1.0, 1.0, -sum.x * alternating.y + sum.y * alternating.x >= 0);
-  var average = vec2f(0);
-  for (var l = 0u; l < LINES; l++) {
-    t.lines[l].vSign = select(1.0, parity * select(-1.0, 1.0, l % 2u == 0u), PAL);
-    average += reference(l) / f32(LINES);
-  }
+  let parity = select(-1.0, 1.0, -all.burst.x * all.alternating.y + all.burst.y * all.alternating.x >= 0);
+  // The sum of all bursts, each turned back by its nominal angle.
+  var average = -all.burst;
+  if (PAL) { average = 0.70710678 * (parity * vec2f(all.alternating.y, -all.alternating.x) - all.burst); }
+  average /= f32(p.activeLines);
   let strength = length(average);
   let color = p.colorKiller == 0u || strength * t.gain > KILLER_THRESHOLD * p.burstAmplitude;
   t.color = select(0.0, 1.0, color);
+
+  var level = blank;
   var state = average;
-  for (var l = 0u; l < LINES; l++) {
-    let r = reference(l);
+  for (var l = 0u; l < p.activeLines; l++) {
+    let porch = lineData[l * 3u];
+    if (porch != NO_PULSE) { level += (porch - level) / 2.0; }
+    t.lines[l].black = select(0.0, level, p.clampBlack == 1u);
+    let u = lineData[l * 3u + 1u];
+    let v = lineData[l * 3u + 2u];
+    var r = vec2f(-u, -v);
+    var sign = 1.0;
+    if (PAL) {
+      sign = parity * select(-1.0, 1.0, l % 2u == 0u);
+      r = 0.70710678 * vec2f(-u + sign * v, -v - sign * u);
+    }
+    t.lines[l].vSign = sign;
     if (length(r) > 0.3 * strength) { state += (r - state) / p.burstLock; }
     let unit = state / max(length(state), 1e-9);
     t.lines[l].refCos = unit.x;

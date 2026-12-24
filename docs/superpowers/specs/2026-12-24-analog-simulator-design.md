@@ -121,10 +121,22 @@ The owner asked for the remaining steps in one go. Decisions made while building
 ## 5c. Speed
 
 - Frame and line counts are constants in the shaders, and sample positions wrap by comparison. Integer division inside filter loops was the main cost.
-- Filters read their stretch of the signal once into workgroup memory and fold symmetric coefficients.
-- Stages with nothing to do are left out.
-- The decoded frame is drawn once into a small picture. Scanlines and full screen only read that picture.
-- `/speed-test.html` measures the real chain, with the time of each stage where the browser offers GPU timestamps.
+- Filters read their stretch of the signal once into workgroup memory and fold symmetric coefficients. Where the subcarrier or the filter is zero at every other sample, those terms are left out.
+- Memory traffic is kept low: values are computed where they are used instead of stored in between, complex values are packed into 16-bit floats, and tape colour is stored at a quarter of the sample rate. The antenna signal and the finished components are only stored for a probe.
+- Stages that look at all lines fetch them with many threads into workgroup memory; prefix sums are parallel.
+- **One field:** steady scanlines over film only show the first field, so only that one is computed. The picture is the same. A probe needs both fields.
+- **Preview quality:** Exact always computes what is shown, Fast always one field, Auto switches to one field when fewer than 88 % of the frames are reached. Export is always exact.
+- **Sound does not wait for the picture.** It is computed for every frame. The effect of the channel is learned from the last received frame and applied to the current carrier.
+- The Performance section measures the device with typical looks and says what it can handle.
+
+## 5d. Help and modes
+
+- `help.ts` describes for every setting the signal it works on, how it is simulated and what to look for. It is shown next to the setting and in the help window. A test makes sure that no stage is missing.
+- Studio hides settings, not effects: a line below the picture names the stages in use and leads to the Lab.
+
+## 5e. Movement of the tape
+
+Time-base errors, wow and flutter come from seeded random curves on several time scales, without periodic parts. A test limits how much energy any two frequencies may hold.
 
 ## 6. Technology (builder's call)
 

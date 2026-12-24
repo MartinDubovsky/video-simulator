@@ -1,21 +1,21 @@
 @group(0) @binding(2) var<storage, read> received: array<f32>;
 @group(0) @binding(3) var<storage, read> t: Timing;
-@group(0) @binding(4) var<storage, read_write> componentsOut: array<vec4f>;
-@group(0) @binding(5) var<storage, read> componentsIn: array<vec4f>;
+// x = luma, y = both colour difference signals packed as 16-bit floats
+@group(0) @binding(4) var<storage, read_write> separatedOut: array<vec2u>;
+@group(0) @binding(5) var<storage, read> separated: array<vec2u>;
+@group(0) @binding(6) var<storage, read_write> componentsOut: array<vec4f>;
 
-// x = chroma candidate, yz = the same multiplied by the subcarrier in both phases
-var<workgroup> chromaWindow: array<vec3f, WINDOW>;
+var<workgroup> chromaWindow: array<f32, WINDOW>;
 
-fn chromaAt(m: u32) -> vec3f {
-  var c = received[m];
-  if (p.comb == 1u) {
-    let at = i32(m);
-    c = (2.0 * c - received[wrapped(at - p.combDelay)] - received[wrapped(at + p.combDelay)]) / 4.0;
-  }
-  let q = quarter(m);
-  return c * vec3f(1.0, 2.0 * SIN4[q], 2.0 * COS4[q]);
+// The comb keeps what is inverted one comb delay away on both sides: the chroma.
+fn chromaAt(m: u32) -> f32 {
+  let c = received[m];
+  if (p.comb == 0u) { return c; }
+  return (2.0 * c - received[wrapped(i32(m) - p.combDelay)] - received[wrapped(i32(m) + p.combDelay)]) / 4.0;
 }
 
+// At four samples per cycle the subcarrier is 1, 0, -1, 0. The trap therefore only has even coefficients,
+// and of the demodulator even neighbours meet one phase of the subcarrier, odd ones the other.
 @compute @workgroup_size(256)
 fn decode(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) own: u32) {
   for (var i = own; i < WINDOW; i += GROUP) { chromaWindow[i] = chromaAt(windowSample(group.x, i, MID)); }
@@ -24,33 +24,34 @@ fn decode(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) 
   let c = own + u32(MID);
   if (n >= TOTAL) { return; }
   let trap = TRAP + u32(MID);
-  let low = DEMODULATOR + u32(MID);
-  var sum = vec2f(coeffs[trap], coeffs[low]).xyy * chromaWindow[c];
-  for (var k = 1u; k <= u32(MID); k++) {
-    sum += vec2f(coeffs[trap + k], coeffs[low + k]).xyy * (chromaWindow[c + k] + chromaWindow[c - k]);
+  let demodulator = DEMODULATOR + u32(MID);
+  var chroma = coeffs[trap] * chromaWindow[c];
+  var even = coeffs[demodulator] * chromaWindow[c];
+  var odd = 0.0;
+  var sign = 1.0;
+  for (var k = 1u; k <= u32(MID); k += 2u) {
+    odd += sign * coeffs[demodulator + k] * (chromaWindow[c + k] - chromaWindow[c - k]);
+    sign = -sign;
+    if (k < u32(MID)) {
+      let pair = chromaWindow[c + k + 1u] + chromaWindow[c - k - 1u];
+      even += sign * coeffs[demodulator + k + 1u] * pair;
+      chroma += coeffs[trap + k + 1u] * pair;
+    }
   }
-  let chroma = sum.x;
-  let ab = sum.yz;
+  let q = quarter(n);
+  let ab = 2.0 * vec2f(even * SIN4[q] + odd * COS4[q], even * COS4[q] - odd * SIN4[q]);
+
   let shift = i32(floor(t.lines[lineAt(n).line].offset + 0.5));
   let line = lineAt(wrapped(i32(n) - shift)).line;
   let info = t.lines[line];
   let y = (received[n] - chroma - info.black) * t.gain;
-  let hc = cos(p.hue);
-  let hs = sin(p.hue);
-  let r = vec2f(info.refCos * hc - info.refSin * hs, info.refSin * hc + info.refCos * hs);
+  let r = vec2f(info.refCos * p.hueCos - info.refSin * p.hueSin, info.refSin * p.hueCos + info.refCos * p.hueSin);
   let uv = vec2f(dot(ab, r), (ab.y * r.x - ab.x * r.y) * info.vSign) * t.gain * t.color;
-  componentsOut[n] = vec4f(y, uv, 0);
+  separatedOut[n] = vec2u(bitcast<u32>(y), pack2x16float(uv));
 }
 
-// PAL delay line and removal of the black-level setup.
+// Only for the probe: the display does the same for the samples it needs.
 @compute @workgroup_size(256)
-fn finish(@builtin(global_invocation_id) id: vec3u) {
-  let n = id.x;
-  if (n >= TOTAL) { return; }
-  let now = componentsIn[n];
-  var uv = now.yz;
-  if (PAL && p.delayLine == 1u) {
-    uv = (uv + componentsIn[wrapped(i32(n) - i32(TOTAL / LINES))].yz) / 2.0;
-  }
-  componentsOut[n] = vec4f(now.x - p.setup, uv, 0) / (1.0 - p.setup);
+fn storeComponents(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < TOTAL) { componentsOut[id.x] = vec4f(finished(id.x), 0); }
 }

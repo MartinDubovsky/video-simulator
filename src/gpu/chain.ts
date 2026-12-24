@@ -1,6 +1,7 @@
 import { FILTER_ORDER, MID, TAPS, designFilters } from '../signal/chain-filters';
+import { lineStart } from '../signal/standards';
 import type { Standard } from '../signal/standards';
-import { SOUND_STEP, soundCount } from '../signal/sound';
+import { SOUND_STEP, soundCount, soundOffset } from '../signal/sound';
 import { ENVELOPE_STEP, tapeMotion } from '../signal/tape';
 import { WIDE_MID, WIDE_TAPS, channelFilters, tapeFilters } from '../signal/wide-filters';
 import type { ComplexFilter } from '../signal/wide-filters';
@@ -9,11 +10,12 @@ import { SOURCE_WIDTH } from '../signal/picture';
 import { rasterWindow } from '../signal/window';
 import type { Area } from '../signal/window';
 import type { ImpairmentSettings } from '../signal/settings';
-import { packParams, paramsStruct } from './params';
+import { activeLines, packParams, paramsStruct } from './params';
 import type { ChainSettings } from './params';
 import channelShader from './shaders/channel.wgsl?raw';
 import common from './shaders/common.wgsl?raw';
 import decodeShader from './shaders/decode.wgsl?raw';
+import finishedShader from './shaders/finished.wgsl?raw';
 import displayShader from './shaders/display.wgsl?raw';
 import encodeShader from './shaders/encode.wgsl?raw';
 import impairShader from './shaders/impair.wgsl?raw';
@@ -93,10 +95,14 @@ export interface Chain {
   capture(field: 0 | 1 | 'both', source: HTMLCanvasElement): void;
   /**
    * Runs one frame through the whole chain. `sound` is the phase of the sound carrier from
-   * `SoundTransmitter`; without it the carrier is silent.
+   * `SoundTransmitter`; without it the carrier is silent. With `oneField`, only the first field is
+   * computed, in half the time; then only the view of the first field is valid.
    */
-  process(frame: number, settings: ChainSettings, sound?: Float32Array): void;
-  /** Sound carrier of the last frame as received, for `SoundReceiver`. Only with the channel on. */
+  process(frame: number, settings: ChainSettings, sound?: Float32Array, oneField?: boolean): void;
+  /**
+   * Sound carrier of the last frame as received, for `SoundReceiver`. Only with the channel on.
+   * Covers only the first field if nothing else was computed.
+   */
   readSound(frame: number): Promise<Float32Array>;
   show(target: GPUTexture, view: View, display: DisplaySettings): void;
   readSignal(point: ProbePoint, ranges: { start: number; length: number }[]): Promise<Float32Array[]>;
@@ -133,32 +139,34 @@ export async function createChain(
   const impairModule = load(impairShader);
   const channelModule = load(channelShader);
   const syncModule = load(syncShader);
-  const decodeModule = load(decodeShader);
-  const displayModule = load(displayShader);
+  const decodeModule = load(decodeShader + finishedShader);
+  const displayModule = load(displayShader + finishedShader);
 
   const total = std.samplesPerFrame;
-  const buffer = (size: number, usage = 0) =>
-    device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | usage });
-  const base = buffer(total * 16);
+  const buffers: GPUBuffer[] = [];
+  const buffer = (size: number, usage = 0) => {
+    const b = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | usage });
+    buffers.push(b);
+    return b;
+  };
   const encoded = buffer(total * 4);
   const workA = buffer(total * 4);
   const workB = buffer(total * 4);
-  const taped = buffer(total * 4, GPUBufferUsage.COPY_DST);
-  const cable = buffer(total * 4, GPUBufferUsage.COPY_DST);
-  const received = buffer(total * 4, GPUBufferUsage.COPY_DST);
-  const tapeIn = buffer(total * 4, GPUBufferUsage.COPY_DST);
+  const taped = buffer(total * 4);
+  const cable = buffer(total * 4);
+  const received = buffer(total * 4);
   const phases = buffer(total * 4);
-  const lineSums = buffer(std.lines * 4);
+  const blockPhases = buffer(Math.ceil(total / 256) * 4);
+  const tapeCarrier = buffer(total * 4);
+  const tapeColor = buffer(Math.ceil(total / 4) * 4);
   const envelope = buffer((Math.ceil(total / ENVELOPE_STEP) + 2) * 4, GPUBufferUsage.COPY_DST);
   const motion = buffer((std.lines + 1) * 8, GPUBufferUsage.COPY_DST);
-  const waveA = buffer(total * 8);
-  const antenna = buffer(total * 8);
+  const wave = buffer(total * 8);
   const carrier = buffer((std.lines + 1) * 8);
   const soundPhase = buffer((Math.ceil(total / SOUND_STEP) + 2) * 4, GPUBufferUsage.COPY_DST);
   const soundOut = buffer((Math.ceil(total / SOUND_STEP) + 1) * 8);
   const wide = buffer(WIDE_ORDER.length * WIDE_TAPS * 8, GPUBufferUsage.COPY_DST);
-  const separated = buffer(total * 16);
-  const components = buffer(total * 16);
+  const separated = buffer(total * 8);
   const timing = buffer((TIMING_HEAD + TIMING_LINE * 625) * 4);
   const coeffs = buffer(FILTER_ORDER.length * TAPS * 4, GPUBufferUsage.COPY_DST);
   const uniform = (size: number) =>
@@ -182,94 +190,81 @@ export async function createChain(
         resource: r instanceof GPUBuffer ? { buffer: r } : r instanceof GPUTexture ? r.createView() : r,
       })),
     });
-  const perSample = Math.ceil(total / 256);
-  const perLine = Math.ceil(std.lines / 32);
-  // Browsers only accept bindings that a shader really uses.
-  const withoutParams = new Set(['integrate', 'joinLines', 'filterHeads', 'tune', 'averageLines', 'findCarrier']);
-  const pass = async (
-    module: GPUShaderModule,
-    entryPoint: string,
-    count: number,
-    resources: Record<number, GPUBuffer | GPUTexture | GPUSampler>,
-  ) => {
-    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } });
-    return { pipeline, count, group: group(pipeline, withoutParams.has(entryPoint) ? resources : { 0: params, ...resources }) };
+  // Work per dispatch: groups of 256 samples, of 32, 16 or 64 lines (every fourth of them), and so on.
+  type Extent = 'samples' | 'lines' | 'carrierLines' | 'sound' | 'once';
+  const count = (extent: Extent, lines: number): number => ({
+    samples: Math.ceil((lines === std.lines ? total : lineStart(std, lines)) / 256),
+    lines: Math.ceil(lines / 32),
+    carrierLines: Math.ceil(lines / 64),
+    sound: Math.ceil((lines === std.lines ? total : lineStart(std, lines)) / (32 * SOUND_STEP)),
+    once: 1,
+  })[extent];
+
+  type Resources = Record<number, GPUBuffer | GPUTexture | GPUSampler>;
+  /** Every shader pass with its fixed resources. Browsers only accept bindings that a shader really uses. */
+  const definitions = {
+    encode: [encodeModule, 'samples', { 0: params, 1: coeffs, 2: pictures[0], 3: pictures[1], 4: sampler, 7: encoded }],
+    record: [tapeModule, 'samples', { 0: params, 4: phases, 5: blockPhases, 15: wide }],
+    joinBlocks: [tapeModule, 'once', { 5: blockPhases }],
+    readCarrier: [tapeModule, 'samples', { 0: params, 4: phases, 5: blockPhases, 6: envelope, 9: tapeCarrier, 15: wide }],
+    readColor: [tapeModule, 'samples', { 0: params, 6: envelope, 11: tapeColor, 15: wide }],
+    deemphasize: [tapeModule, 'samples', { 0: params, 3: workB, 8: tapeCarrier, 15: wide }],
+    assemble: [tapeModule, 'samples', { 0: params, 3: taped, 6: envelope, 7: motion, 10: workB, 12: tapeColor }],
+    displace: [impairModule, 'samples', { 0: params }],
+    distort: [impairModule, 'samples', { 0: params, 1: coeffs }],
+    addInterference: [impairModule, 'samples', { 0: params }],
+    limitBand: [impairModule, 'samples', { 1: coeffs }],
+    transmit: [channelModule, 'samples', { 0: params, 3: workA, 15: wide }],
+    tune: [channelModule, 'samples', { 0: params, 5: wave, 6: soundPhase, 8: workA, 15: wide }],
+    averageLines: [channelModule, 'carrierLines', { 4: wave, 7: carrier }],
+    findCarrier: [channelModule, 'once', { 0: params, 7: carrier }],
+    detect: [channelModule, 'samples', { 0: params, 3: received, 4: wave, 7: carrier }],
+    takeSound: [channelModule, 'sound', { 0: params, 4: wave, 5: soundOut, 15: wide }],
+    storeAntenna: [channelModule, 'samples', { 0: params, 6: soundPhase, 8: workA }],
+    findPulses: [syncModule, 'lines', { 0: params, 3: timing }],
+    runFlywheel: [syncModule, 'once', { 0: params, 3: timing }],
+    measureLines: [syncModule, 'lines', { 0: params, 3: timing }],
+    settle: [syncModule, 'once', { 0: params, 3: timing }],
+    decode: [decodeModule, 'samples', { 0: params, 1: coeffs, 3: timing, 4: separated }],
+    storeComponents: [decodeModule, 'samples', { 0: params, 5: separated }],
+  } as const satisfies Record<string, readonly [GPUShaderModule, Extent, Resources]>;
+  type PassName = keyof typeof definitions;
+  const pipelines = Object.fromEntries(await Promise.all(Object.entries(definitions).map(async ([entryPoint, [module]]) => [
+    entryPoint, await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } }),
+  ] as const))) as Record<PassName, GPUComputePipeline>;
+
+  interface Step { pipeline: GPUComputePipeline; extent: Extent; group: GPUBindGroup }
+  const steps = new Map<string, Step>();
+  /** A pass between two buffers. Binding 2 is the signal it reads, `outputBinding` the place it writes to. */
+  const step = (name: PassName, input?: GPUBuffer, output?: GPUBuffer, outputBinding = 3): Step => {
+    const key = [name, input && buffers.indexOf(input), output && buffers.indexOf(output)].join();
+    let made = steps.get(key);
+    if (!made) {
+      const [, extent, fixed] = definitions[name];
+      const resources: Resources = { ...fixed };
+      if (input) resources[2] = input;
+      if (output) resources[outputBinding] = output;
+      made = { pipeline: pipelines[name], extent, group: group(pipelines[name], resources) };
+      steps.set(key, made);
+    }
+    return made;
   };
 
-  const line16 = Math.ceil(std.lines / 16);
-  // `base` and `separated` are free while the tape and the channel run, so both stages borrow them.
-  const [encodePasses, tapePasses, channelPasses, decodePasses] = await Promise.all([
-    Promise.all([
-      pass(encodeModule, 'samplePictures', perSample, { 2: pictures[0], 3: pictures[1], 4: sampler, 5: base }),
-      pass(encodeModule, 'encode', perSample, { 1: coeffs, 6: base, 7: encoded }),
-    ]),
-    Promise.all([
-      pass(tapeModule, 'record', perSample, { 2: tapeIn, 4: phases, 15: wide }),
-      pass(tapeModule, 'integrate', line16, { 4: phases, 5: lineSums }),
-      pass(tapeModule, 'joinLines', 1, { 5: lineSums }),
-      pass(tapeModule, 'readHeads', perSample, { 2: tapeIn, 4: phases, 5: lineSums, 6: envelope, 9: base }),
-      pass(tapeModule, 'filterHeads', perSample, { 8: base, 9: separated, 15: wide }),
-      pass(tapeModule, 'deemphasize', perSample, { 3: workB, 8: separated, 15: wide }),
-      pass(tapeModule, 'assemble', perSample, { 3: taped, 6: envelope, 7: motion, 8: separated, 10: workB }),
-    ]),
-    Promise.all([
-      pass(channelModule, 'transmit', perSample, { 2: cable, 5: waveA, 6: soundPhase, 15: wide }),
-      pass(channelModule, 'propagate', perSample, { 4: waveA, 5: antenna }),
-      pass(channelModule, 'tune', perSample, { 4: antenna, 5: waveA, 15: wide }),
-      pass(channelModule, 'averageLines', line16, { 4: waveA, 7: carrier }),
-      pass(channelModule, 'findCarrier', 1, { 7: carrier }),
-      pass(channelModule, 'detect', perSample, { 3: received, 4: waveA, 7: carrier }),
-      pass(channelModule, 'takeSound', Math.ceil(total / SOUND_STEP / 64) + 1, { 4: waveA, 5: soundOut, 15: wide }),
-    ]),
-    Promise.all([
-      pass(syncModule, 'findPulses', perLine, { 2: received, 3: timing }),
-      pass(syncModule, 'runFlywheel', 1, { 3: timing }),
-      pass(syncModule, 'measureLines', perLine, { 2: received, 3: timing }),
-      pass(syncModule, 'settle', 1, { 3: timing }),
-      pass(decodeModule, 'decode', perSample, { 1: coeffs, 2: received, 3: timing, 4: separated }),
-      pass(decodeModule, 'finish', perSample, { 4: components, 5: separated }),
-    ]),
-  ]);
-  type Step = (typeof encodePasses)[number];
-
-  // Impairments are chained as needed, so a stage that is switched off costs nothing.
-  const impairStages = {
-    displace: { coeffs: false, needed: (i: ImpairmentSettings) => i.jitter > 0 },
-    distort: {
-      coeffs: true,
-      needed: (i: ImpairmentSettings) =>
-        i.phaseStatic !== 0 || i.phaseDifferential !== 0 || i.syncClip < 1 || i.level !== 1,
-    },
-    addInterference: {
-      coeffs: false,
-      needed: (i: ImpairmentSettings) => i.echoGain !== 0 || i.carrierLevel > 0 || i.humLevel > 0 || i.noise > 0,
-    },
-    limitBand: { coeffs: true, needed: (i: ImpairmentSettings) => i.bandwidth > 0 },
-  };
-  type ImpairStage = keyof typeof impairStages;
-  const stageNames = Object.keys(impairStages) as ImpairStage[];
-  const impairPipelines = Object.fromEntries(await Promise.all(stageNames.map(async (entryPoint) => [
-    entryPoint,
-    await device.createComputePipelineAsync({ layout: 'auto', compute: { module: impairModule, entryPoint } }),
-  ] as const))) as Record<ImpairStage, GPUComputePipeline>;
-  const impairSteps = new Map<string, Step>();
-  const impairRoute = (settings: ImpairmentSettings): Step[] => {
-    const names = stageNames.filter((name) => impairStages[name].needed(settings));
-    return names.map((name, k) => {
-      const from = k === 0 ? taped : [workA, workB][(k - 1) % 2]!;
+  const impairments = (i: ImpairmentSettings, input: GPUBuffer): { steps: Step[]; output: GPUBuffer } => {
+    const names: PassName[] = [];
+    // A stage that has nothing to do is left out.
+    if (i.jitter > 0) names.push('displace');
+    if (i.phaseStatic !== 0 || i.phaseDifferential !== 0 || i.syncClip < 1 || i.level !== 1) names.push('distort');
+    if (i.echoGain !== 0 || i.carrierLevel > 0 || i.humLevel > 0 || i.noise > 0) names.push('addInterference');
+    if (i.bandwidth > 0) names.push('limitBand');
+    let from = input;
+    const list = names.map((name, k) => {
       const to = k === names.length - 1 ? cable : [workA, workB][k % 2]!;
-      const key = [name, k, to === cable].join();
-      let step = impairSteps.get(key);
-      if (!step) {
-        const pipeline = impairPipelines[name];
-        const resources: Record<number, GPUBuffer> = { 2: from, 3: to };
-        if (impairStages[name].coeffs) resources[1] = coeffs;
-        if (name !== 'limitBand') resources[0] = params;
-        step = { pipeline, count: perSample, group: group(pipeline, resources) };
-        impairSteps.set(key, step);
-      }
-      return step;
+      const made = step(name, from, to);
+      from = to;
+      return made;
     });
+    return { steps: list, output: from };
   };
 
   const stages = ['encoder', 'tape', 'impairments', 'channel', 'decoder', 'display'] as const;
@@ -288,12 +283,14 @@ export async function createChain(
     return { timestampWrites: { querySet: clock, beginningOfPassWriteIndex: at, endOfPassWriteIndex: at + 1 } };
   };
 
-  const dispatch = (encoder: GPUCommandEncoder, stage: Stage, steps: Step[]) => {
-    const compute = encoder.beginComputePass(timestamps(stage));
-    for (const step of steps) {
-      compute.setPipeline(step.pipeline);
-      compute.setBindGroup(0, step.group);
-      compute.dispatchWorkgroups(step.count);
+  /** Lines computed in the current frame. */
+  let lines = std.lines;
+  const dispatch = (encoder: GPUCommandEncoder, stage: Stage | undefined, list: Step[]) => {
+    const compute = encoder.beginComputePass(stage && timestamps(stage));
+    for (const s of list) {
+      compute.setPipeline(s.pipeline);
+      compute.setBindGroup(0, s.group);
+      compute.dispatchWorkgroups(count(s.extent, lines));
     }
     compute.end();
   };
@@ -310,7 +307,7 @@ export async function createChain(
     vertex: { module: displayModule, entryPoint: 'fullscreen' },
     fragment: { module: displayModule, entryPoint: 'rasterize', targets: [{ format: rasterFormat }] },
   });
-  const rasterizeGroup = group(rasterize, { 0: params, 2: timing, 3: components, 6: viewBuffer });
+  const rasterizeGroup = group(rasterize, { 0: params, 2: timing, 3: separated, 6: viewBuffer });
   let raster: { texture: GPUTexture; group: GPUBindGroup } | undefined;
   /** What the raster picture shows; empty after a new frame. */
   let rasterKey = '';
@@ -328,6 +325,11 @@ export async function createChain(
       group: group(display, { 0: params, 4: pictures[0], 5: sampler, 6: viewBuffer, 7: texture }),
     };
     return raster;
+  };
+
+  /** Buffers behind the probe points. They depend on the stages that are switched on. */
+  const points: Partial<Record<ProbePoint, GPUBuffer>> = {
+    encoder: encoded, tape: encoded, cable: encoded, receiver: encoded,
   };
 
   let designed = '';
@@ -367,7 +369,7 @@ export async function createChain(
       encoder.copyTextureToTexture({ texture: pictures[0] }, { texture: pictures[1] }, size);
       device.queue.submit([encoder.finish()]);
     },
-    process(frame, settings, sound) {
+    process(frame, settings, sound, oneField = false) {
       const { encoder: e, impairments: i, decoder: d } = settings;
       const key = [e.chromaBandwidth, i.bandwidth, d.separation].join();
       if (key !== designed) {
@@ -391,39 +393,54 @@ export async function createChain(
 
       timed = new Set();
       rasterKey = '';
-      device.queue.writeBuffer(params, 0, packParams(std, frame, settings));
+      lines = activeLines(std, oneField);
+      device.queue.writeBuffer(params, 0, packParams(std, frame, settings, 0, oneField));
       let encoder = device.createCommandEncoder();
-      dispatch(encoder, 'encoder', encodePasses);
+      dispatch(encoder, 'encoder', [step('encode')]);
+      let signal = encoded;
       if (tape.on) {
         for (let g = 0; g < tape.generations; g++) {
-          encoder.copyBufferToBuffer(g === 0 ? encoded : taped, 0, tapeIn, 0, total * 4);
+          // Every copy has its own settings, which only change between two submissions.
           device.queue.submit([encoder.finish()]);
           const m = tapeMotion(std, tape, frame, g);
-          device.queue.writeBuffer(params, 0, packParams(std, frame, settings, g));
+          device.queue.writeBuffer(params, 0, packParams(std, frame, settings, g, oneField));
           device.queue.writeBuffer(motion, 0, m.lines as Float32Array<ArrayBuffer>);
           device.queue.writeBuffer(envelope, 0, m.envelope as Float32Array<ArrayBuffer>);
           encoder = device.createCommandEncoder();
-          dispatch(encoder, 'tape', tapePasses);
+          dispatch(encoder, 'tape', [
+            step('record', signal), step('joinBlocks'), step('readCarrier'), step('readColor', signal),
+            step('deemphasize'), step('assemble'),
+          ]);
+          signal = taped;
         }
-      } else {
-        encoder.copyBufferToBuffer(encoded, 0, taped, 0, total * 4);
       }
-      const route = impairRoute(i);
-      if (route.length) dispatch(encoder, 'impairments', route);
-      else encoder.copyBufferToBuffer(taped, 0, cable, 0, total * 4);
+      points.tape = signal;
+      const damaged = impairments(i, signal);
+      if (damaged.steps.length) dispatch(encoder, 'impairments', damaged.steps);
+      signal = damaged.output;
+      points.cable = signal;
       if (channel.on) {
         const silence = new Float32Array(Math.ceil(total / SOUND_STEP) + 2);
         device.queue.writeBuffer(soundPhase, 0, (sound ?? silence) as Float32Array<ArrayBuffer>);
-        dispatch(encoder, 'channel', channelPasses);
-      } else {
-        encoder.copyBufferToBuffer(cable, 0, received, 0, total * 4);
+        dispatch(encoder, 'channel', [
+          step('transmit', signal), step('tune'), step('averageLines'), step('findCarrier'), step('detect'),
+          step('takeSound'),
+        ]);
+        signal = received;
       }
-      dispatch(encoder, 'decoder', decodePasses);
+      points.receiver = signal;
+      dispatch(encoder, 'decoder', [
+        step('findPulses', signal), step('runFlywheel'), step('measureLines', signal), step('settle'),
+        step('decode', signal),
+      ]);
       device.queue.submit([encoder.finish()]);
     },
     async readSound(frame) {
-      const [wave] = await read(soundOut, [{ start: 0, length: soundCount(std, frame) * 2 }]);
-      return wave!;
+      const values = lines === std.lines
+        ? soundCount(std, frame)
+        : Math.floor((total / 2 - soundOffset(std, frame)) / SOUND_STEP);
+      const [received] = await read(soundOut, [{ start: 0, length: values * 2 }]);
+      return received!;
     },
     show(target, view, settings) {
       device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, target.height));
@@ -450,8 +467,15 @@ export async function createChain(
     },
     readSignal(point, ranges) {
       const stride = POINT_STRIDE[point];
-      const source = { encoder: encoded, tape: taped, cable, antenna, receiver: received, decoder: components }[point];
-      return read(source, ranges.map((r) => ({ start: r.start * stride, length: r.length * stride })));
+      // Two of them are normally not stored, because nothing but a probe needs them.
+      const onDemand = { antenna: 'storeAntenna', decoder: 'storeComponents' } as const;
+      if (point === 'antenna' || point === 'decoder') {
+        const store = (points[point] ??= buffer(total * stride * 4));
+        const encoder = device.createCommandEncoder();
+        dispatch(encoder, undefined, [step(onDemand[point], undefined, store, point === 'antenna' ? 5 : 6)]);
+        device.queue.submit([encoder.finish()]);
+      }
+      return read(points[point]!, ranges.map((r) => ({ start: r.start * stride, length: r.length * stride })));
     },
     async readTiming() {
       const [all] = await read(timing, [{ start: 0, length: TIMING_HEAD + TIMING_LINE * std.lines }]);
@@ -486,9 +510,7 @@ export async function createChain(
       raster?.texture.destroy();
       clock?.destroy();
       clockBuffer?.destroy();
-      [taped, cable, tapeIn, phases, lineSums, envelope, motion, waveA, antenna, carrier, soundPhase, soundOut, wide,
-        base, encoded, workA, workB, received, separated, components, timing, coeffs, params, viewBuffer, ...pictures]
-        .forEach((r) => r.destroy());
+      [...buffers, params, viewBuffer, ...pictures].forEach((r) => r.destroy());
     },
   };
 }

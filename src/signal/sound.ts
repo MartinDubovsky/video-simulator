@@ -2,6 +2,7 @@ import { framePhase, phaseStep } from './impair';
 import { gaussian } from './noise';
 import type { ChannelSettings, TapeSettings } from './settings';
 import type { Standard } from './standards';
+import { WANDER_RMS, WANDER_SPEED_RMS, wander } from './wander';
 import { soundCarrier } from './wide-filters';
 
 /** All sound is processed as mono at this rate. */
@@ -162,7 +163,19 @@ class Biquad {
 }
 
 const LINEAR_HZ = { SP: 10_000, LP: 7_000, EP: 4_800 } as const;
-const LINE_LENGTH = 1024;
+const LINE_LENGTH = 16_384;
+/** The tape speed is recalculated after this many samples. */
+const SPEED_STEP = 32;
+
+/** Wow and flutter: random changes of tape speed, spread over slow and fast ones. */
+const SPEED_CHANGES = [
+  { rate: 0.5, weight: 1 }, { rate: 1.7, weight: 0.8 }, { rate: 4.7, weight: 0.55 },
+  { rate: 11, weight: 0.35 }, { rate: 27, weight: 0.2 },
+] as const;
+const SPEED_WEIGHT = Math.hypot(...SPEED_CHANGES.map((c) => c.weight));
+
+/** Typical deviation of the tape speed, 0.001 = 0.1 %. A good recorder reaches that, a worn one many times more. */
+export const speedError = (s: TapeSettings): number => s.timebase * 7000 + s.wear * 0.0015;
 
 /** Sound of one VHS generation: a narrow linear track, or Hi-Fi written by the rotating heads. */
 class TapeTrack {
@@ -172,7 +185,25 @@ class TapeTrack {
   private readonly hiss = new Biquad(900, true);
   private readonly delay = new Float32Array(LINE_LENGTH);
   private n = 0;
+  private lag = 0;
+  private lagStep = 0;
+  private readonly lagAt: (seconds: number) => number;
+
   constructor(private readonly s: TapeSettings, private readonly generation: number) {
+    // A change of speed moves the position on the tape: the slower the change, the further.
+    const parts = SPEED_CHANGES.map(({ rate, weight }, k) => ({
+      movement: wander((s.seed * 211 + generation) * 16 + k, rate),
+      size: ((speedError(s) * weight) / SPEED_WEIGHT) * (SOUND_RATE / (WANDER_SPEED_RMS * rate)),
+    }));
+    // Quiet and restless stretches alternate.
+    const mood = wander((s.seed * 211 + generation) * 16 + 15, 0.15);
+    const center = 8 + 4.5 * WANDER_RMS * Math.hypot(...parts.map((p) => p.size));
+    this.lagAt = (seconds) => {
+      const strength = 0.6 + 0.8 * Math.abs(mood(seconds));
+      const lag = center + strength * parts.reduce((sum, p) => sum + p.size * p.movement(seconds), 0);
+      return Math.min(Math.max(lag, 2), LINE_LENGTH - 4);
+    };
+    this.lag = this.lagAt(0);
     this.low = new Biquad(LINEAR_HZ[s.speed], false, 0.54);
     this.low2 = new Biquad(LINEAR_HZ[s.speed], false, 1.31);
   }
@@ -193,11 +224,11 @@ class TapeTrack {
         const tick = sinceSwitch < 0.02 + 0.3 * Math.max(0, s.tracking - 0.3) ? loss : 0;
         return x * (1 - Math.min(1, tick)) + gaussian(seed, 0, n) * (0.0004 + 0.4 * tick);
       }
-      // Uneven tape speed changes the pitch: wow below, flutter above a few hertz.
+      // Uneven tape speed changes the pitch: wow is slow, flutter fast.
       this.delay[n % LINE_LENGTH] = x;
-      const depth = Math.min(s.timebase * 1e7, 6) * 6 + 4 * s.wear;
-      const lag = LINE_LENGTH / 2 + depth * (4 * Math.sin(2 * Math.PI * 0.9 * t) + 0.35 * Math.sin(2 * Math.PI * 9.7 * t));
-      const at = n - lag;
+      if (n % SPEED_STEP === 0) this.lagStep = (this.lagAt((n + SPEED_STEP) / SOUND_RATE) - this.lag) / SPEED_STEP;
+      this.lag += this.lagStep;
+      const at = n - this.lag;
       const k = Math.floor(at);
       const read = (i: number) => this.delay[((i % LINE_LENGTH) + LINE_LENGTH) % LINE_LENGTH]!;
       const moved = read(k) + (read(k + 1) - read(k)) * (at - k);

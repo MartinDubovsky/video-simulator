@@ -34,6 +34,10 @@
           <button id="mute" type="button" aria-pressed="false">Sound</button>
           <span id="readout"></span>
         </div>
+        <div id="in-use">
+          <p></p>
+          <button id="open-lab" type="button">Adjust in Lab</button>
+        </div>
         <div class="probe">
           <div class="segments" role="radiogroup" aria-label="Probe">
             <label><input type="radio" name="probe" value="none" /><span>No probe</span></label>
@@ -73,6 +77,8 @@
           <button type="button" data-tab="decoder" data-lab>Decoder</button>
           <button type="button" data-tab="display">Display</button>
           <button type="button" data-tab="export">Export</button>
+          <button type="button" data-tab="performance">Performance</button>
+          <button type="button" class="open-help">Help</button>
         </nav>
         <div class="sections">
           <div data-section="presets">
@@ -81,7 +87,8 @@
               <label><input type="radio" name="mode" value="studio" /><span>Studio</span></label>
               <label><input type="radio" name="mode" value="lab" /><span>Lab</span></label>
             </div>
-            <p class="note">Studio shows only what you need for a look. Lab opens every stage of the signal and the probes.</p>
+            <p class="note">Studio hides the technical settings, but the look still uses them. The line below the picture says which. Lab shows every stage of the signal and the probes.</p>
+            <button type="button" class="open-help wide">How it works and what each fault means</button>
             <div id="presets" class="cards"></div>
             <h3 class="own-title">Your presets</h3>
             <div id="own-presets" class="cards"></div>
@@ -133,14 +140,68 @@
             <button id="export-save" class="primary" type="button" hidden>Save video</button>
             <p id="export-error" class="error" role="alert" hidden></p>
           </div>
+          <div data-section="performance">
+            <h2>Performance</h2>
+            <p id="live-rate" role="status">Not playing.</p>
+            <meter id="live-load" min="0" max="1" low="0.75" high="1" optimum="0" value="0" aria-label="Share of the available time in use"></meter>
+            <div class="blocks"></div>
+            <h3 class="own-title">Test this device</h3>
+            <p class="note">Runs typical looks as fast as possible for about 15 seconds and tells you what this device can handle.</p>
+            <button id="benchmark" class="primary" type="button">Start test</button>
+            <div id="benchmark-progress" hidden>
+              <progress id="benchmark-bar" max="1" value="0"></progress>
+              <span id="benchmark-status" role="status"></span>
+              <button id="benchmark-cancel" type="button">Cancel</button>
+            </div>
+            <p id="benchmark-advice" role="status" hidden></p>
+            <table id="benchmark-results" hidden>
+              <thead><tr><th>Look</th><th>Per frame</th><th>Preview</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <p id="benchmark-note" class="note" hidden>A PAL frame lasts 40 ms. Up to 30 ms leaves enough for video, sound and the interface.</p>
+            <button id="benchmark-copy" type="button" hidden>Copy details</button>
+            <p id="benchmark-error" class="error" role="alert" hidden></p>
+          </div>
           <p class="footer">
             <button id="reset" type="button">Reset all settings</button>
-            <a href="./speed-test.html">Speed test</a>
+            <button type="button" class="open-help">Help</button>
           </p>
         </div>
       </div>
       <video id="video" playsinline loop muted aria-hidden="true"></video>
     </main>
+    <dialog id="help" aria-labelledby="help-title">
+      <header>
+        <h2 id="help-title">How it works</h2>
+        <button id="close-help" type="button">Close</button>
+      </header>
+      <div class="help-body">
+        <p>
+          Nothing is painted over the picture. The video becomes a real analog signal, sample by sample. Faults are
+          added to that signal, and a decoder has to find the picture in what is left. Tearing, rolling, ghosts and
+          false colours follow from this by themselves.
+        </p>
+        <h3>The way of the signal</h3>
+        <ol id="help-chain"></ol>
+        <h3>The probes</h3>
+        <dl>
+          <dt>Line</dt>
+          <dd>Voltage along one line, marked in the picture. Sync lies at −300 mV, black at 0, white at 700. At the antenna: strength of the carrier.</dd>
+          <dt>Spectrum</dt>
+          <dd>Which frequencies the signal contains. Detail lies to the right, colour around the subcarrier, a steady interference is a needle.</dd>
+          <dt>Vectors</dt>
+          <dd>Colour as a point: direction is hue, distance from the centre is saturation. Colour bars should land in the boxes.</dd>
+        </dl>
+        <h3>Every setting and its signal</h3>
+        <p>A dot marks what is in use now.</p>
+        <div id="help-entries"></div>
+        <h3>What is simplified</h3>
+        <p>
+          Sound is mono. Colour on tape is calculated without its low carrier, which gives the same result for a linear
+          path. Neighbouring TV channels and crosstalk between tape tracks are not simulated.
+        </p>
+      </div>
+    </dialog>
     <script type="module" src="/src/app/main.ts"></script>
   </body>
 </html>

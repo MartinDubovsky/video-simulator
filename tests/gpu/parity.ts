@@ -119,6 +119,31 @@ async function checkDisplay(device: GPUDevice, std: Standard): Promise<Result> {
   return { name: `${std.name} display`, errors, finite: true, image: full.image };
 }
 
+/** The first field has to look the same when the second one is not computed at all. */
+async function checkOneField(device: GPUDevice, std: Standard, name: string, extra: Partial<ChainSettings>): Promise<Result> {
+  const settings: ChainSettings = {
+    encoder: ENCODER_DEFAULTS, tape: TAPE_DEFAULTS, impairments: NO_IMPAIRMENT, channel: CHANNEL_DEFAULTS,
+    decoder: DECODER_DEFAULTS, ...extra,
+  };
+  const pictures = [];
+  for (const oneField of [false, true]) {
+    const chain = await createChain(device, std, 'rgba8unorm', settings);
+    const canvas = toCanvas(colorBars(std));
+    chain.capture('both', canvas);
+    for (let f = 0; f < 3; f++) chain.process(f, settings, undefined, oneField);
+    const target = device.createTexture({
+      size: [SOURCE_WIDTH, std.activeRows],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    chain.show(target, 'first-field', PLAIN_DISPLAY);
+    pictures.push(await readPicture(device, target));
+    chain.destroy();
+  }
+  const [both, one] = pictures as [Picture & { image: string }, Picture & { image: string }];
+  return { name: `${std.name} one field, ${name}`, errors: { oneField: difference(both.data, one.data) }, finite: true, image: one.image };
+}
+
 async function run(): Promise<{ results: Result[]; stages: StageResult[] }> {
   const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter!.requestDevice();
@@ -180,6 +205,14 @@ async function run(): Promise<{ results: Result[]; stages: StageResult[] }> {
     chain.destroy();
   }
   for (const std of [PAL, NTSC]) results.push(await checkDisplay(device, std));
+  const tape = { ...TAPE_DEFAULTS, on: true };
+  const channel = { ...CHANNEL_DEFAULTS, on: true, carrierToNoise: 30 };
+  results.push(
+    await checkOneField(device, PAL, 'clean', {}),
+    await checkOneField(device, NTSC, 'clean', {}),
+    await checkOneField(device, PAL, 'tape and channel', { tape, channel }),
+    await checkOneField(device, NTSC, 'tape and channel', { tape, channel }),
+  );
   const stages = await runStages(device, readPicture);
   if (problems.length) throw new Error(problems.join('\n'));
   return { results, stages };

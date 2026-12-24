@@ -33,3 +33,21 @@ export function planField(
   }
   return { frame, captureFirst: captured !== frame, captureSecond: true, process: true, view: 'first-field' };
 }
+
+export interface PreviewPlan {
+  /** Only the first field is computed, which halves the work. */
+  oneField: boolean;
+  motion: 'film' | 'video';
+  scan: 'off' | 'steady' | 'interlaced';
+}
+
+/**
+ * How much of the signal the live picture needs. Steady scanlines over film never show the second
+ * field, so leaving it out changes nothing. `fast` leaves it out in every case.
+ */
+export function previewPlan(want: Omit<PreviewPlan, 'oneField'> & { probing: boolean; fast: boolean }): PreviewPlan {
+  const { motion, scan, probing, fast } = want;
+  if (fast) return { oneField: true, motion: 'film', scan: scan === 'off' ? 'off' : 'steady' };
+  // The probes also look at the second field.
+  return { oneField: motion === 'film' && scan === 'steady' && !probing, motion, scan };
+}

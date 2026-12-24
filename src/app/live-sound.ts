@@ -6,8 +6,8 @@ import { testTone } from './audio-store';
 import type { AudioStore } from './audio-store';
 import { SoundPipeline } from './sound-pipeline';
 
-/** Sound waits this long in the player and on its way through the GPU. */
-const PIPELINE_SECONDS = 0.13;
+/** Sound waits this long before it is played, at first. The player asks for more when it runs dry. */
+const BUFFER_SECONDS = 0.1;
 /** A larger distance between sound and picture than this is corrected by a jump. */
 const TOLERANCE_SECONDS = 0.12;
 
@@ -24,8 +24,10 @@ export class LiveSound {
   private video: HTMLVideoElement | undefined;
   private pipeline: SoundPipeline | undefined;
   private position = 0;
-  private queue: Promise<void> = Promise.resolve();
-  private pending = new Map<number, { taped: Float32Array; source: Float32Array; radio: boolean }>();
+  private buffered = BUFFER_SECONDS;
+  /** Phases of frames that the GPU is working on, to learn from. */
+  private sent = new Map<number, Float32Array>();
+  private learning = false;
 
   /** Has to be called from a tap or a click at least once. */
   async unlock(): Promise<void> {
@@ -36,6 +38,7 @@ export class LiveSound {
       this.context = new AudioContext({ latencyHint: 'interactive' });
       await this.context.audioWorklet.addModule(new URL('playback-worklet.js', document.baseURI).href);
       this.node = new AudioWorkletNode(this.context, 'playback', { outputChannelCount: [2], numberOfInputs: 0 });
+      this.node.port.onmessage = ({ data }) => (this.buffered = data);
       this.node.connect(this.context.destination);
     }
     if (this.context.state !== 'running') await this.context.resume();
@@ -48,14 +51,21 @@ export class LiveSound {
     this.node?.port.postMessage('clear');
   }
 
-  /** Takes the sound of one TV frame and returns the carrier phase for the GPU. */
-  prepare(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined {
-    if (!this.enabled || !this.node) return undefined;
-    if (this.pipeline?.std !== std) this.pipeline = new SoundPipeline(std);
+  /**
+   * Plays the sound of one TV frame and returns the carrier phase for the GPU. Has to be called for
+   * every frame, also for those whose picture is left out.
+   */
+  advance(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined {
+    const { node } = this;
+    if (!this.enabled || !node) return undefined;
+    if (this.pipeline?.std !== std) {
+      this.pipeline = new SoundPipeline(std);
+      this.sent.clear();
+    }
     const length = blockLength(std, frame);
     let source: Float32Array;
     if (this.video) {
-      const latency = PIPELINE_SECONDS + (this.context!.outputLatency || 0.02) - 1 / std.frameRate;
+      const latency = this.buffered + (this.context!.outputLatency || 0.02) - 1 / std.frameRate;
       const wanted = this.video.currentTime + latency;
       if (Math.abs(this.position - wanted) > TOLERANCE_SECONDS) this.position = wanted;
       void this.store?.prepare(this.position);
@@ -65,20 +75,23 @@ export class LiveSound {
     }
     this.position += 1 / std.frameRate;
     const { taped, phase } = this.pipeline.send(source, settings);
-    this.pending.set(frame, { taped, source, radio: phase !== undefined });
+    if (!phase) this.pipeline.forgetChannel();
+    const heard = phase ? this.pipeline.hear(phase, frame, length) : taped;
+    if (phase) this.sent.set(frame, phase);
+    for (const old of this.sent.keys()) if (old < frame - 8 || old > frame) this.sent.delete(old);
+    node.port.postMessage(this.original ? source : heard);
     return phase;
   }
 
-  /** Fetches what the receiver made of the sound, and plays it. */
+  /** Called when the GPU has received the work for a frame: learns what the channel did to the sound. */
   finish(chain: Chain, frame: number): void {
-    const block = this.pending.get(frame);
-    this.pending.delete(frame);
-    const { pipeline, node } = this;
-    if (!block || !pipeline || !node) return;
-    const wave = block.radio ? chain.readSound(frame) : undefined;
-    this.queue = this.queue.then(async () => {
-      const heard = wave ? pipeline.receive(await wave, block.taped.length) : block.taped;
-      node.port.postMessage(this.original ? block.source : heard);
-    }).catch(() => {}); // the chain was rebuilt while its data was on the way
+    const phase = this.sent.get(frame);
+    const { pipeline } = this;
+    if (!phase || !pipeline || this.learning) return;
+    this.learning = true;
+    chain.readSound(frame)
+      .then((wave) => pipeline.learn(wave, phase, frame))
+      .catch(() => {}) // the chain was rebuilt while its data was on the way
+      .finally(() => (this.learning = false));
   }
 }
