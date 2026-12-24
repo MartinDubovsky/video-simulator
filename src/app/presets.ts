@@ -8,8 +8,8 @@ export interface Preset {
   values: Values;
 }
 
-/** Settings that belong to the source, not to the look. Presets leave them alone. */
-const KEPT = ['std', 'motion', 'fit', 'tone.on'];
+/** Settings that belong to the source or the device, not to the look. Presets leave them alone. */
+const KEPT = ['std', 'motion', 'fit', 'tone.on', 'quality'];
 
 const tv = { area: 'cropped', 'scan.on': true };
 
@@ -48,6 +48,12 @@ export const PRESETS: readonly Preset[] = [
 export function applyPreset(preset: Preset, current: Values): Values {
   const kept = Object.fromEntries(KEPT.map((key) => [key, current[key]!]));
   return { ...defaults(), ...preset.values, ...kept };
+}
+
+/** Whether the current look is exactly this preset. */
+export function isActive(preset: Preset, current: Values): boolean {
+  const wanted = applyPreset(preset, current);
+  return Object.keys(wanted).every((key) => wanted[key] === current[key]);
 }
 
 /** The part of the settings that a preset stores. */

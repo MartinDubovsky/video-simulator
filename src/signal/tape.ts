@@ -1,6 +1,7 @@
 import { gaussian, pcg } from './noise';
 import type { TapeSettings } from './settings';
 import type { Standard } from './standards';
+import { wander } from './wander';
 
 /** The playback level is given for every 16th sample. */
 export const ENVELOPE_STEP = 16;
@@ -35,18 +36,21 @@ export function tapeMotion(std: Standard, s: TapeSettings, frame: number, genera
   const error = s.timebase * std.sampleRate;
   const phase = (k: number) => 2 * Math.PI * uniform(seed, 0, 1000 + k);
 
+  // Slow wander of the transport and faster vibration of the drum. Nothing in it repeats.
+  const [sway, shake, drum, buzz] = [1.7, 7, 60, 170].map((rate, k) => wander(seed * 16 + k, rate)) as [
+    ReturnType<typeof wander>, ReturnType<typeof wander>, ReturnType<typeof wander>, ReturnType<typeof wander>,
+  ];
   let rough = 0;
   for (let l = 0; l <= std.lines; l++) {
     const t = (frame + l / std.lines) / std.frameRate;
-    // Slow wander of the transport, vibration of the drum and roughness from line to line.
-    const slow = Math.sin(2 * Math.PI * 1.3 * t + phase(0)) + 0.6 * Math.sin(2 * Math.PI * 7.1 * t + phase(1));
-    const drum = 0.7 * Math.sin(2 * Math.PI * 53 * t + phase(2)) + 0.4 * Math.sin(2 * Math.PI * 171 * t + phase(3));
+    const slow = 1.6 * sway(t) + 1.0 * shake(t);
+    const fast = 1.2 * drum(t) + 0.7 * buzz(t);
     rough += (gaussian(seed, frame, l) - rough) * 0.35;
     // Field position counted from the head switch: a jump first, then the tape settles.
     const inField = ((l + SWITCH_LINES) % perField + perField) % perField;
     const field = Math.floor((l + SWITCH_LINES) / perField) % 2;
     const jump = (field === 0 ? 3.2 : -2.4) * Math.exp(-inField / 14);
-    lines[l * 2] = error * (slow + drum + 0.6 * rough + jump);
+    lines[l * 2] = error * (slow + fast + 0.6 * rough + jump);
     lines[l * 2 + 1] = 0.05 * gaussian((seed ^ 0x5bd1e995) >>> 0, frame, l) * (1 + s.wear);
   }
 

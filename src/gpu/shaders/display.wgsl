@@ -19,7 +19,7 @@ struct View {
 }
 
 @group(0) @binding(2) var<storage, read> t: Timing;
-@group(0) @binding(3) var<storage, read> components: array<vec4f>;
+@group(0) @binding(3) var<storage, read> separated: array<vec2u>;
 @group(0) @binding(4) var original: texture_2d<f32>;
 @group(0) @binding(5) var originalSampler: sampler;
 @group(0) @binding(6) var<uniform> view: View;
@@ -40,12 +40,12 @@ const SPARE_ROWS = 4;
 fn decoded(x: f32, row: i32) -> vec3f {
   let parity = row & 1;
   let first = select(p.firstLineB, p.firstLineA, u32(parity) == p.firstRow);
-  let lines = i32(LINES);
+  let lines = i32(p.rollLines);
   let line = u32((i32(first) + (row - parity) / 2 + i32(floor(t.vertical)) + 2 * lines) % lines);
   let scaled = line * TOTAL;
   let at = f32(scaled % LINES) / f32(LINES) + t.lines[line].offset + p.activeStart + x * p.activeSamples;
   let n = i32(scaled / LINES) + i32(floor(at));
-  let c = mix(components[wrapped(n)].xyz, components[wrapped(n + 1)].xyz, fract(at));
+  let c = mix(finished(wrapped(n)), finished(wrapped(n + 1)), fract(at));
   let b = c.x + c.y / 0.492;
   let r = c.x + c.z / 0.877;
   let g = (c.x - 0.299 * r - 0.114 * b) / 0.587;

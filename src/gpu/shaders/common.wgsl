@@ -85,10 +85,13 @@ fn pcg(v: u32) -> u32 {
   return (w >> 22u) ^ w;
 }
 
-fn gaussian(seed: u32, n: u32) -> f32 {
+// Two independent normally distributed values.
+fn gaussian2(seed: u32, n: u32) -> vec2f {
   let a = pcg(n ^ pcg(p.frame ^ pcg(seed)));
   let b = pcg(a);
-  let u1 = f32((a >> 8u) + 1u) / 16777217.0;
-  let u2 = f32(b >> 8u) / 16777216.0;
-  return sqrt(-2.0 * log(u1)) * cos(6.283185307 * u2);
+  let radius = sqrt(-2.0 * log(f32((a >> 8u) + 1u) / 16777217.0));
+  let angle = 6.283185307 * f32(b >> 8u) / 16777216.0;
+  return radius * vec2f(cos(angle), sin(angle));
 }
+
+fn gaussian(seed: u32, n: u32) -> f32 { return gaussian2(seed, n).x; }

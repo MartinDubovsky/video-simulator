@@ -270,6 +270,31 @@ main {
   }
 }
 
+/* Studio hides most settings, so one line tells what is at work */
+
+#in-use {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 8px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+[data-mode='studio'] #in-use {
+  display: flex;
+}
+
+#in-use p {
+  flex: 1;
+}
+
+#in-use button {
+  flex: none;
+  min-height: 34px;
+  font-size: 0.85rem;
+}
+
 /* Segmented choices */
 
 .segments {
@@ -457,6 +482,12 @@ nav button[aria-pressed='true'] {
   margin-top: 4px;
 }
 
+.wide {
+  width: 100%;
+  margin-bottom: 10px;
+  font-size: 0.9rem;
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -531,7 +562,8 @@ nav button[aria-pressed='true'] {
   font-weight: 600;
 }
 
-#export-progress {
+#export-progress,
+#benchmark-progress {
   display: grid;
   gap: 8px;
   margin-top: 14px;
@@ -573,6 +605,180 @@ progress {
   display: grid;
   gap: 10px;
   margin-top: 10px;
+}
+
+details {
+  margin-top: 8px;
+}
+
+summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+dl {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+}
+
+dt {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 0.8rem;
+}
+
+dd {
+  margin: 0;
+}
+
+/* Help */
+
+dialog {
+  width: min(100vw, 760px);
+  max-width: none;
+  height: min(100dvh, 900px);
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ground);
+  color: var(--text);
+}
+
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+dialog header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+dialog h2 {
+  font-size: 1.2rem;
+}
+
+.help-body {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+.help-body h3 {
+  margin: 24px 0 6px;
+  font-size: 1.05rem;
+}
+
+.help-body h4 {
+  margin: 16px 0 2px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.help-body summary {
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
+.help-body details {
+  margin-top: 2px;
+}
+
+.help-body details.active summary::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+
+#help-chain {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#help-chain li {
+  display: grid;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent);
+  font-size: 0.92rem;
+}
+
+#help-chain .output,
+#help-chain .where {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+/* Performance */
+
+#live-rate {
+  margin-top: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+meter {
+  width: 100%;
+  height: 14px;
+}
+
+table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+th {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+[data-verdict='smooth'] td:last-child {
+  color: #8fd19e;
+}
+
+[data-verdict='borderline'] td:last-child {
+  color: var(--accent);
+}
+
+[data-verdict='drops frames'] td:last-child {
+  color: #ff9b85;
+}
+
+#benchmark-advice {
+  margin-top: 14px;
 }
 
 .switch {
@@ -644,10 +850,6 @@ input[type='range'] {
   margin-top: 16px;
 }
 
-.footer a {
-  color: var(--muted);
-}
-
 /* Desktop: picture and probe on the left, all settings on the right */
 
 @media (min-width: 900px) {
@@ -663,11 +865,17 @@ input[type='range'] {
     padding: 16px;
   }
 
+  /* Without a probe the picture takes its place. */
   .picture {
-    width: min(100%, (100dvh - 340px) * var(--aspect));
+    width: min(100%, (100dvh - 134px) * var(--aspect));
+  }
+
+  .probing .picture {
+    width: min(100%, (100dvh - 372px) * var(--aspect));
   }
 
   .transport,
+  #in-use,
   .probe {
     width: 100%;
     max-width: 1100px;
@@ -690,8 +898,18 @@ input[type='range'] {
     border-left: 1px solid var(--line);
   }
 
+  /* All sections are open; the tabs are shortcuts. */
   nav {
-    display: none;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+  }
+
+  nav button,
+  nav button[aria-pressed='true'] {
+    flex: 0 0 auto;
+    min-height: 34px;
+    border: 0;
+    color: var(--text);
   }
 
   [data-section],
@@ -701,33 +919,88 @@ input[type='range'] {
 
   [data-section] h2 {
     display: block;
-    margin-top: 24px;
+    padding-top: 24px;
     color: var(--accent);
     font-size: 1.15rem;
   }
 }
 
-/* Phone on its side: picture left, settings right, probe hidden for lack of height */
+/* Phone on its side: picture left, settings right. The probe lies over the lower part of the picture. */
 
 @media (max-width: 899px) and (orientation: landscape) {
   main {
     flex-direction: row;
+    padding-left: env(safe-area-inset-left);
   }
 
   .view {
+    position: relative;
     width: 55%;
   }
 
   .picture {
-    width: min(100%, (100dvh - 52px) * var(--aspect));
+    width: min(100%, (100dvh - 92px) * var(--aspect));
+  }
+
+  .transport {
+    padding-block: 4px;
   }
 
   .probe {
+    display: flex;
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+
+  .probe .segments {
+    flex: 3;
+  }
+
+  .probe .segments label {
+    flex: 1 1 auto;
+  }
+
+  .probe .segments span {
+    white-space: nowrap;
+  }
+
+  #points {
+    flex: 2;
+    min-width: 0;
+  }
+
+  #points span {
     display: none;
+  }
+
+  #points select {
+    min-width: 0;
+  }
+
+  #probe-panel {
+    position: absolute;
+    right: 12px;
+    bottom: 92px;
+    left: 12px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgb(21 23 26 / 0.78);
+  }
+
+  #probe,
+  [data-probe='vectors'] #probe {
+    height: min(38dvh, 150px);
+    margin-top: 0;
+  }
+
+  .corner {
+    top: 6px;
+    bottom: auto;
   }
 
   .panel {
     border-top: 0;
     border-left: 1px solid var(--line);
+    padding-right: env(safe-area-inset-right);
   }
 }

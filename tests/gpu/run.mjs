@@ -10,6 +10,7 @@ const LIMITS = {
   // Display checks: levels as shown, then ratios of light.
   sync: 0.02, blanking: 0.03, broadPulse: 0.02, pictureInFull: 0.01,
   energy: 0.03, gaps: 0.12, flat: 0.05, interlaceShift: 0, steadyShift: 0, moire: 0.02,
+  oneField: 0.02,
 };
 
 /** Largest colour error and noise, smallest sound quality in dB, per case. Damaged cases have their opposite limits. */

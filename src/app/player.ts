@@ -4,7 +4,8 @@ import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
-import { planField } from './clock';
+import { planField, previewPlan } from './clock';
+import type { PreviewPlan } from './clock';
 import { drawFitted } from './source';
 import type { FitMode, Source } from './source';
 
@@ -14,6 +15,19 @@ export interface PlayerOptions {
   motion: 'film' | 'video';
   fit: FitMode;
   display: DisplaySettings;
+  /** `auto` computes one field instead of two when the device cannot keep up, `fast` always. */
+  quality: 'auto' | 'exact' | 'fast';
+  /** A probe needs both fields. */
+  probing: boolean;
+}
+
+export interface PlayerStats {
+  /** Pictures in the last two seconds, per second, and how many the TV standard asks for. */
+  rate: number;
+  wanted: number;
+  /** Time from handing a frame to the GPU until it is done, in milliseconds. */
+  frameMs: number;
+  fast: boolean;
 }
 
 /** At most this many frames may wait for the GPU; further ones are dropped. */
@@ -21,6 +35,11 @@ const MAX_PENDING = 2;
 const MAX_RESTARTS = 3;
 /** Limits the work on very large screens. */
 const MAX_WIDTH = 2560;
+/** Below this share of the wanted rate, the device counts as too slow. */
+const KEEPS_UP = 0.88;
+const RATE_WINDOW_MS = 2000;
+/** Longest gap in frames that the sound fills. */
+const MAX_SOUND_GAP = 6;
 
 /** Feeds the signal chain in step with the TV field rate and shows its output. */
 export class Player {
@@ -29,9 +48,11 @@ export class Player {
   onError: (message: string) => void = () => {};
   /** Sound that travels with the picture. Only asked while time is running. */
   sound: {
-    prepare(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined;
+    advance(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined;
     finish(chain: Chain, frame: number): void;
   } | undefined;
+  /** Called once when the device turns out too slow for the current settings. `fast` = with one field as well. */
+  onSlow: (stats: PlayerStats) => void = () => {};
   comparing = false;
 
   private device: GPUDevice | undefined;
@@ -51,6 +72,14 @@ export class Player {
   private processed = -1;
   private pending = 0;
   private lastView: View = 'woven';
+  private soundFrame = -1;
+  private soundPhase: Float32Array | undefined;
+  /** Moments of the last pictures, and since when they count. */
+  private times: number[] = [];
+  private since = performance.now();
+  private frameMs = 0;
+  private slow = false;
+  private reported = false;
   /** Size of the canvas on screen, in device pixels. */
   private screenSize = { width: 0, height: 0 };
 
@@ -74,6 +103,38 @@ export class Player {
     return this.running;
   }
 
+  get stats(): PlayerStats {
+    const now = performance.now();
+    this.times = this.times.filter((t) => now - t < RATE_WINDOW_MS);
+    const span = Math.min(RATE_WINDOW_MS, Math.max(now - this.since, 1));
+    return {
+      rate: (this.times.length * 1000) / span,
+      wanted: this.options.std.frameRate,
+      frameMs: this.frameMs,
+      fast: this.fast,
+    };
+  }
+
+  /** Even one field per frame is too much. */
+  get stalled(): boolean {
+    return this.reported;
+  }
+
+  private get fast(): boolean {
+    return this.options.quality === 'fast' || (this.options.quality === 'auto' && this.slow);
+  }
+
+  private get plan(): PreviewPlan {
+    const { motion, display, probing } = this.options;
+    return previewPlan({ motion, scan: display.scan, probing, fast: this.fast });
+  }
+
+  /** Starts a new measurement of the picture rate. */
+  private restartClock(): void {
+    this.times = [];
+    this.since = performance.now();
+  }
+
   /** Running time moves the source, the noise and the subcarrier. Paused, one frame stays frozen. */
   setPlaying(playing: boolean): void {
     if (playing && !this.running) {
@@ -81,6 +142,8 @@ export class Player {
       const fieldMs = 1000 / (this.options.std.frameRate * 2);
       this.epoch = performance.now() - (Math.max(this.processed, 0) + 1) * 2 * fieldMs;
       this.field = -1;
+      this.soundFrame = -1;
+      this.restartClock();
     }
     this.running = playing;
     this.dirty = true;
@@ -93,6 +156,11 @@ export class Player {
 
   update(options: PlayerOptions): void {
     const rebuild = options.std !== this.options.std;
+    if (workload(options) !== workload(this.options)) {
+      // Other settings, another chance for both fields.
+      this.slow = this.reported = false;
+      this.restartClock();
+    }
     this.options = options;
     this.dirty = true;
     if (rebuild) this.build().catch((e: unknown) => this.onError(e instanceof Error ? e.message : String(e)));
@@ -159,7 +227,8 @@ export class Player {
       this.stage.canvas.height = std.activeRows;
       this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
       this.chain = chain;
-      this.captured = this.processed = this.field = -1;
+      this.captured = this.processed = this.field = this.soundFrame = -1;
+      this.restartClock();
       this.pending = 0;
       this.epoch = performance.now();
       this.dirty = true;
@@ -183,7 +252,9 @@ export class Player {
       this.canvas.width = width;
       this.canvas.height = height;
     }
-    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? 'original' : view, this.options.display);
+    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? 'original' : view, {
+      ...this.options.display, scan: this.plan.scan,
+    });
   }
 
   /** Scanlines need the real pixels of the screen. Otherwise one pixel per row is enough. */
@@ -199,46 +270,81 @@ export class Player {
     return { width: Math.round(SOURCE_WIDTH * (w.x1 - w.x0)), height: w.row1 - w.row0 };
   }
 
-  private process(frame: number): void {
+  private process(frame: number, oneField: boolean): void {
     const chain = this.chain!;
     const sound = this.running ? this.sound : undefined;
-    chain.process(frame, this.options.settings, sound?.prepare(this.options.std, frame, this.options.settings));
+    const begin = performance.now();
+    const alone = this.pending === 0;
+    chain.process(frame, this.options.settings, sound && this.soundPhase, oneField);
     sound?.finish(chain, frame);
     this.processed = frame;
+    this.times.push(begin);
     this.pending++;
     void this.device!.queue.onSubmittedWorkDone().then(() => {
-      if (this.chain === chain) this.pending--;
+      if (this.chain !== chain) return;
+      this.pending--;
+      if (alone) this.frameMs += (performance.now() - begin - this.frameMs) * (this.frameMs ? 0.1 : 1);
     });
     this.onFrame(chain);
   }
 
+  /** Reacts when the picture falls behind for a while. */
+  private judgeSpeed(now: number): void {
+    if (now - this.since < RATE_WINDOW_MS + 1000) return;
+    const stats = this.stats;
+    if (stats.rate >= stats.wanted * KEEPS_UP) return;
+    if (this.options.quality === 'auto' && !this.slow && !this.plan.oneField) {
+      this.slow = true;
+      this.restartClock();
+      this.onSlow({ ...stats, fast: true });
+    } else if (!this.reported) {
+      this.reported = true;
+      this.onSlow({ ...stats, fast: this.fast || this.plan.oneField });
+    }
+  }
+
   private readonly tick = (now: number): void => {
     requestAnimationFrame(this.tick);
-    if (!this.chain || !this.source || this.pending >= MAX_PENDING) return;
+    if (!this.chain || !this.source) return;
+    const { std, settings, display } = this.options;
 
     if (!this.running) {
-      if (!this.dirty) return;
+      if (!this.dirty || this.pending >= MAX_PENDING) return;
       this.dirty = false;
       this.capture('both');
-      this.process(Math.max(this.processed, 0));
-      this.show(this.options.display.scan === 'off' ? 'woven' : 'first-field');
+      this.process(Math.max(this.processed, 0), false);
+      this.show(display.scan === 'off' ? 'woven' : 'first-field');
       return;
     }
 
-    const field = Math.floor(((now - this.epoch) * this.options.std.frameRate * 2) / 1000);
-    if (field === this.field || field < 0) return;
+    const field = Math.floor(((now - this.epoch) * std.frameRate * 2) / 1000);
+    if (field < 0) return;
+    // The sound goes on for every frame, whether its picture is computed or not.
+    const frame = Math.floor(field / 2);
+    if (frame !== this.soundFrame) {
+      const from = this.soundFrame < 0 ? frame : Math.max(this.soundFrame + 1, frame - MAX_SOUND_GAP);
+      for (let f = from; f <= frame; f++) this.soundPhase = this.sound?.advance(std, f, settings);
+      this.soundFrame = frame;
+      this.judgeSpeed(performance.now());
+    }
+    if (field === this.field || this.pending >= MAX_PENDING) return;
     this.field = field;
     this.dirty = false;
-    const plan = planField(
-      field, this.options.motion, this.captured, this.processed, this.options.display.scan,
-    );
+    const { oneField, motion, scan } = this.plan;
+    const plan = planField(field, motion, this.captured, this.processed, scan);
     if (plan.captureFirst) {
       this.capture(plan.captureSecond ? 'both' : 0);
       this.captured = plan.frame;
     } else if (plan.captureSecond) {
       this.capture(1);
     }
-    if (plan.process) this.process(plan.frame);
-    if (plan.view !== 'keep') this.show(plan.view);
+    if (plan.process) this.process(plan.frame, oneField);
+    if (plan.view !== 'keep') this.show(oneField ? 'first-field' : plan.view);
   };
+}
+
+/** Everything that decides how long a frame takes. */
+function workload(o: PlayerOptions): string {
+  const { tape, channel } = o.settings;
+  return [o.std.name, o.motion, o.display.scan, o.quality, o.probing, tape.on && tape.generations, channel.on].join();
 }
