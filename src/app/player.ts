@@ -1,0 +1,191 @@
+import { createChain } from '../gpu/chain';
+import type { Chain, View } from '../gpu/chain';
+import type { ChainSettings } from '../gpu/params';
+import { SOURCE_WIDTH } from '../signal/picture';
+import type { Standard } from '../signal/standards';
+import { planField } from './clock';
+import { drawFitted } from './source';
+import type { FitMode, Source } from './source';
+
+export interface PlayerOptions {
+  std: Standard;
+  settings: ChainSettings;
+  motion: 'film' | 'video';
+  fit: FitMode;
+}
+
+/** At most this many frames may wait for the GPU; further ones are dropped. */
+const MAX_PENDING = 2;
+const MAX_RESTARTS = 3;
+
+/** Feeds the signal chain in step with the TV field rate and shows its output. */
+export class Player {
+  /** Called after a frame has been processed. */
+  onFrame: (chain: Chain) => void = () => {};
+  onError: (message: string) => void = () => {};
+  comparing = false;
+
+  private device: GPUDevice | undefined;
+  private context: GPUCanvasContext;
+  private format: GPUTextureFormat = 'bgra8unorm';
+  private chain: Chain | undefined;
+  private building = false;
+  private restarts = 0;
+  private source: Source | undefined;
+  private readonly stage: CanvasRenderingContext2D;
+  private running = false;
+  private dirty = true;
+  private epoch = performance.now();
+  private field = -1;
+  private captured = -1;
+  private processed = -1;
+  private pending = 0;
+  private lastView: View = 'woven';
+
+  constructor(private readonly canvas: HTMLCanvasElement, private options: PlayerOptions) {
+    this.context = canvas.getContext('webgpu') as GPUCanvasContext;
+    this.stage = document.createElement('canvas').getContext('2d')!;
+  }
+
+  async start(): Promise<void> {
+    await this.openDevice();
+    requestAnimationFrame(this.tick);
+  }
+
+  get playing(): boolean {
+    return this.running;
+  }
+
+  /** Running time moves the source, the noise and the subcarrier. Paused, one frame stays frozen. */
+  setPlaying(playing: boolean): void {
+    if (playing && !this.running) {
+      // Continue with the frame after the frozen one.
+      const fieldMs = 1000 / (this.options.std.frameRate * 2);
+      this.epoch = performance.now() - (Math.max(this.processed, 0) + 1) * 2 * fieldMs;
+      this.field = -1;
+    }
+    this.running = playing;
+    this.dirty = true;
+  }
+
+  setSource(source: Source): void {
+    this.source = source;
+    this.dirty = true;
+  }
+
+  update(options: PlayerOptions): void {
+    const rebuild = options.std !== this.options.std;
+    this.options = options;
+    this.dirty = true;
+    if (rebuild) this.build().catch((e: unknown) => this.onError(e instanceof Error ? e.message : String(e)));
+  }
+
+  /** Redraws a paused picture, for example after the source has moved. */
+  refresh(): void {
+    this.dirty = true;
+  }
+
+  setComparing(on: boolean): void {
+    this.comparing = on;
+    if (this.chain) this.show(this.lastView);
+  }
+
+  private async openDevice(): Promise<void> {
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw new Error('WebGPU is present, but no graphics adapter is available.');
+    const device = await adapter.requestDevice();
+    this.device = device;
+    this.format = navigator.gpu.getPreferredCanvasFormat();
+    device.addEventListener('uncapturederror', (e) => this.onError(`Graphics error: ${e.error.message}`));
+    void device.lost.then(async () => {
+      if (this.device !== device) return;
+      this.chain = undefined;
+      if (this.restarts++ >= MAX_RESTARTS) {
+        this.onError('The graphics processor keeps stopping. Reload the page to try again.');
+        return;
+      }
+      try {
+        await this.openDevice();
+      } catch (e) {
+        this.onError(e instanceof Error ? e.message : String(e));
+      }
+    });
+    await this.build();
+  }
+
+  private async build(): Promise<void> {
+    if (this.building || !this.device) return;
+    this.building = true;
+    const device = this.device;
+    const { std, settings } = this.options;
+    try {
+      const chain = await createChain(device, std, this.format, settings);
+      if (device !== this.device) return;
+      this.chain?.destroy();
+      this.canvas.width = SOURCE_WIDTH;
+      this.canvas.height = std.activeRows;
+      this.stage.canvas.width = SOURCE_WIDTH;
+      this.stage.canvas.height = std.activeRows;
+      this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
+      this.chain = chain;
+      this.captured = this.processed = this.field = -1;
+      this.pending = 0;
+      this.epoch = performance.now();
+      this.dirty = true;
+    } finally {
+      this.building = false;
+    }
+    // The standard may have changed again in the meantime.
+    if (this.options.std !== std) await this.build();
+  }
+
+  private capture(field: 0 | 1): void {
+    if (!this.source || !this.chain) return;
+    drawFitted(this.stage, this.source, this.options.fit);
+    this.chain.capture(field, this.stage.canvas);
+  }
+
+  private show(view: View): void {
+    this.lastView = view;
+    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? 'original' : view);
+  }
+
+  private process(frame: number): void {
+    const chain = this.chain!;
+    chain.process(frame, this.options.settings);
+    this.processed = frame;
+    this.pending++;
+    void this.device!.queue.onSubmittedWorkDone().then(() => {
+      if (this.chain === chain) this.pending--;
+    });
+    this.onFrame(chain);
+  }
+
+  private readonly tick = (now: number): void => {
+    requestAnimationFrame(this.tick);
+    if (!this.chain || !this.source || this.pending >= MAX_PENDING) return;
+
+    if (!this.running) {
+      if (!this.dirty) return;
+      this.dirty = false;
+      this.capture(0);
+      this.capture(1);
+      this.process(Math.max(this.processed, 0));
+      this.show('woven');
+      return;
+    }
+
+    const field = Math.floor(((now - this.epoch) * this.options.std.frameRate * 2) / 1000);
+    if (field === this.field || field < 0) return;
+    this.field = field;
+    this.dirty = false;
+    const plan = planField(field, this.options.motion, this.captured, this.processed);
+    if (plan.captureFirst) {
+      this.capture(0);
+      this.captured = plan.frame;
+    }
+    if (plan.captureSecond) this.capture(1);
+    if (plan.process) this.process(plan.frame);
+    if (plan.view !== 'keep') this.show(plan.view);
+  };
+}

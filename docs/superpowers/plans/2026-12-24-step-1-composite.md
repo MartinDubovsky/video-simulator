@@ -45,7 +45,7 @@
 - [x] Test: low-pass has unity DC gain and over 40 dB stop-band attenuation; notch removes the subcarrier
 - [x] Speed test page: upload, encode, impair, band-limit, decode, display for a full PAL frame
 - [x] GitHub Pages workflow
-- [ ] **Gate: owner runs it on iPhone 15 Pro.** Up to 20 ms per frame: continue. 20 to 40 ms: continue with 31-tap preview filters. Over 40 ms: stop and decide.
+- [x] **Gate: owner runs it on iPhone 15 Pro.** Up to 20 ms per frame: continue. 20 to 40 ms: continue with 31-tap preview filters. Over 40 ms: stop and decide. Result on 2026-12-24: 2.5 / 4.3 / 7.2 ms with 31 / 63 / 127 taps, no slowdown in 30 s. All filters use 63 taps.
 
 ### Task 2: CPU reference encoder
 
@@ -53,11 +53,11 @@
 
 **Produces:** `Picture = { width; height; data: Float32Array /* RGB 0..1 */ }`, `encodeFrame(std, first: Picture, second: Picture, frame, settings: EncoderSettings): Float32Array`, `colorBars(std)`, `frequencySweep(std)`
 
-- [ ] Test: levels at sync tip, blanking, burst peak and white match `Standard` within 0.005
-- [ ] Test: equalising and broad pulses sit on the right half-lines in both fields
-- [ ] Test: burst phase is 180 deg for NTSC and alternates +135/-135 deg for PAL
-- [ ] Test: grey input has no subcarrier energy in the active picture
-- [ ] Implement, run `npm test`, commit
+- [x] Test: levels at sync tip, blanking, burst peak and white match `Standard` within 0.005
+- [x] Test: equalising and broad pulses sit on the right half-lines in both fields
+- [x] Test: burst phase is 180 deg for NTSC and alternates +135/-135 deg for PAL
+- [x] Test: grey input has no subcarrier energy in the active picture
+- [x] Implement, run `npm test`, commit
 
 ### Task 3: CPU reference decoder
 
@@ -65,11 +65,11 @@
 
 **Produces:** `findSync(std, signal, prev: SyncState, settings): SyncState`, `decodeFrame(std, signal, sync, frame, settings: DecoderSettings): Picture`; `DecoderSettings` has `separation: 'notch' | 'comb'`, `palMode: 'simple' | 'delay-line'`, `hueDeg`, `agc`, `colorKiller`, `flywheel`
 
-- [ ] Test: colour-bar round trip is within 0.03 RGB at bar centres, both standards, both separations
-- [ ] Test: 20 deg phase error rotates NTSC hue by 20 deg; delay-line PAL keeps hue and scales saturation by cos 20 deg; simple PAL alternates +/-20 deg per line
-- [ ] Test: luma sine at the subcarrier frequency yields non-zero chroma with the notch decoder
-- [ ] Test: sync is recovered from a signal shifted by 300 samples and by 100 lines
-- [ ] Implement, run `npm test`, commit
+- [x] Test: colour-bar round trip is within 0.03 RGB at bar centres, both standards, both separations
+- [x] Test: 20 deg phase error rotates NTSC hue by 20 deg; delay-line PAL keeps hue and scales saturation by cos 20 deg; simple PAL alternates +/-20 deg per line
+- [x] Test: luma sine at the subcarrier frequency yields non-zero chroma with the notch decoder
+- [x] Test: sync is recovered from a signal shifted by 300 samples and by 100 lines
+- [x] Implement, run `npm test`, commit
 
 ### Task 4: CPU reference impairments
 
@@ -77,10 +77,10 @@
 
 **Produces:** `ImpairmentSettings`, `impair(std, signal, frame, settings): Float32Array`, `gaussian(seed, frame, n): number`
 
-- [ ] Test: everything off returns the input unchanged
-- [ ] Test: measured SNR is within 0.2 dB of the setting; equal seed gives equal output
-- [ ] Test: each of reflection, carrier, hum, phase error, level, jitter and sync attenuation changes only what its definition says
-- [ ] Implement, run `npm test`, commit
+- [x] Test: everything off returns the input unchanged
+- [x] Test: measured SNR is within 0.2 dB of the setting; equal seed gives equal output
+- [x] Test: each of reflection, carrier, hum, phase error, level, jitter and sync attenuation changes only what its definition says
+- [x] Implement, run `npm test`, commit
 
 ### Task 5: GPU chain
 
@@ -88,10 +88,10 @@
 
 **Produces:** `createChain(device, std): Chain` with `render(source: GPUTexture, frame, settings)` and `readSignal(point: ProbePoint, start, length): Promise<Float32Array>`
 
-- [ ] Test: every block matches the CPU reference within 0.002 RMS on colour bars, both standards
-- [ ] Test: 0 dB SNR with sync removed yields only finite values
-- [ ] Reuse the passes from the speed test; run headless Chrome with a software adapter in CI
-- [ ] Implement, commit
+- [x] Test: every block matches the CPU reference within 0.002 RMS on colour bars, both standards
+- [x] Test: 0 dB SNR with sync removed yields only finite values
+- [x] Reuse the passes from the speed test; run headless Chrome with a software adapter in CI
+- [x] Implement, commit
 
 ### Task 6: Video input and live preview
 
@@ -99,23 +99,23 @@
 
 **Produces:** `fitTo43(width, height, mode: 'crop' | 'letterbox')`, `fieldTimes(std, frame): [number, number]`, `Player` with `load(file | pattern)`, `play()`, `pause()`
 
-- [ ] Test: fit for 16:9, 9:16 and 4:3 keeps geometry
-- [ ] Test: field times for 24, 30 and 60 fps sources stay monotonic
-- [ ] Unsupported file shows a readable error; hidden tab pauses; lost device rebuilds the chain
-- [ ] Implement, move the speed test to `/speed-test.html`, commit
+- [x] Test: fit for 16:9, 9:16 and 4:3 keeps geometry
+- [x] Test: field times for 24, 30 and 60 fps sources stay monotonic
+- [x] Unsupported file shows a readable error; hidden tab pauses; lost device rebuilds the chain
+- [x] Implement, move the speed test to `/speed-test.html`, commit
 
 ### Task 7: Probes
 
 **Files:** `src/probes/oscilloscope.ts`, `src/probes/spectrum.ts`, `src/probes/vectorscope.ts`, `src/probes/fft.ts`, `tests/probes.test.ts`
 
-- [ ] Test: spectrum of a composite frame peaks at the subcarrier; axis units are MHz and volts
-- [ ] Test: colour bars land on their nominal vectorscope targets
-- [ ] Implement, commit
+- [x] Test: spectrum of a composite frame peaks at the subcarrier; axis units are MHz and volts
+- [x] Test: colour bars land on their nominal vectorscope targets
+- [x] Implement, commit
 
 ### Task 8: Interface
 
 **Files:** `src/app/controls.ts`, `src/app/layout.css`, `src/app/main.ts`
 
-- [ ] One declarative table of controls: id, label, unit, range, default, explanation, block
-- [ ] Phone and desktop layouts from the spec; hold to compare; per-block bypass; reset
-- [ ] Check the "done when" list from the spec, commit
+- [x] One declarative table of controls: id, label, unit, range, default, explanation, block
+- [x] Phone and desktop layouts from the spec; hold to compare; per-block bypass; reset
+- [ ] Check the "done when" list from the spec on a real iPhone and desktop GPU
