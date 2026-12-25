@@ -56,8 +56,11 @@ export const BLOCKS: readonly Block[] = [
   },
   {
     section: 'source', id: 'motion', title: 'Motion',
-    help: 'Film takes both fields from one moment. Video takes them half a frame apart, for smoother motion and real interlace flicker.',
-    controls: [choice('motion', 'Fields', 'film', ['film', 'Film'], ['video', 'Video'])],
+    help: 'Video takes every field from its own moment, for 50 or 60 pictures a second as on a real TV. Film shows 25 or 30. Match screen shows every field equally long; Exact keeps the rate of the standard and stutters if the screen has another one.',
+    controls: [
+      choice('motion', 'Fields', 'video', ['video', 'Video'], ['film', 'Film']),
+      choice('pace', 'Field rate', 'screen', ['screen', 'Match screen'], ['exact', 'Exact']),
+    ],
   },
   {
     section: 'source', id: 'fit', title: 'Shape',

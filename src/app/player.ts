@@ -1,11 +1,11 @@
 import { createChain } from '../gpu/chain';
-import type { Chain, DisplaySettings, View } from '../gpu/chain';
+import type { Chain, DisplaySettings, MovingPicture, View } from '../gpu/chain';
 import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
 import { searchStrips } from '../signal/head-path';
-import { planField, previewPlan } from './clock';
+import { FieldClock, planField, previewPlan } from './clock';
 import type { PreviewPlan } from './clock';
 import type { Deck } from './deck';
 import { Osd, osdText } from './osd';
@@ -14,6 +14,7 @@ import { SearchHistory } from './search-history';
 import { drawFitted, fitTo43 } from './source';
 import type { FitMode, Source } from './source';
 import { coarse, samePicture } from './same-picture';
+import type { Frame } from './video-feed';
 import { VideoMeter } from './video-meter';
 
 export interface PlayerOptions {
@@ -26,6 +27,8 @@ export interface PlayerOptions {
   osd: OsdSettings | undefined;
   /** `auto` computes one field instead of two when the device cannot keep up, `fast` always. */
   quality: 'auto' | 'exact' | 'fast';
+  /** Gives every field the same number of screen refreshes, even if they then come a little faster. */
+  follow: boolean;
   /** A probe needs both fields. */
   probing: boolean;
 }
@@ -37,6 +40,8 @@ export interface PlayerStats {
   /** Time from handing a frame to the GPU until it is done, in milliseconds. */
   frameMs: number;
   fast: boolean;
+  /** Refresh rate of the screen in Hz, 0 while unknown. */
+  screenRate: number;
 }
 
 /** At most this many frames may wait for the GPU; further ones are dropped. */
@@ -58,7 +63,7 @@ export class Player {
   /** Sound that travels with the picture. Only asked while time is running. */
   sound: {
     advance(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined;
-    finish(chain: Chain, frame: number): void;
+    finish(chain: Chain, frame: number, phase: Float32Array | undefined): void;
   } | undefined;
   /** Called once when the device turns out too slow for the current settings. `fast` = with one field as well. */
   onSlow: (stats: PlayerStats) => void = () => {};
@@ -83,12 +88,18 @@ export class Player {
   private readonly stage: CanvasRenderingContext2D;
   private running = false;
   private dirty = true;
-  private epoch = performance.now();
+  private readonly clock = new FieldClock();
+  /** The device is too slow for more fields than the standard has. */
+  private tight = false;
+  /** Moment of the video that belongs to a field. */
+  private moment = { time: 0, field: -1 };
   private field = -1;
   private captured = -1;
   private processed = -1;
   private pending = 0;
   private lastView: View = 'woven';
+  /** Start of the sound, which keeps the exact time of the standard. */
+  private soundEpoch = performance.now();
   private soundFrame = -1;
   private soundPhase: Float32Array | undefined;
   /** Moments of the last pictures, and since when they count. */
@@ -126,9 +137,10 @@ export class Player {
     const span = Math.min(RATE_WINDOW_MS, Math.max(now - this.since, 1));
     return {
       rate: (this.times.length * 1000) / span,
-      wanted: this.options.std.frameRate,
+      wanted: this.clock.fieldRate / 2,
       frameMs: this.frameMs,
       fast: this.fast,
+      screenRate: this.clock.screenRate,
     };
   }
 
@@ -156,9 +168,9 @@ export class Player {
   setPlaying(playing: boolean): void {
     if (playing && !this.running) {
       // Continue with the frame after the frozen one.
-      const fieldMs = 1000 / (this.options.std.frameRate * 2);
-      this.epoch = performance.now() - (Math.max(this.processed, 0) + 1) * 2 * fieldMs;
-      this.field = -1;
+      this.clock.restart((Math.max(this.processed, 0) + 1) * 2);
+      this.field = this.moment.field = -1;
+      this.soundEpoch = performance.now();
       this.soundFrame = -1;
       this.restartClock();
     }
@@ -178,7 +190,7 @@ export class Player {
     const rebuild = options.std !== this.options.std;
     if (workload(options) !== workload(this.options)) {
       // Other settings, another chance for both fields.
-      this.slow = this.reported = false;
+      this.slow = this.reported = this.tight = false;
       this.restartClock();
     }
     this.options = options;
@@ -216,7 +228,7 @@ export class Player {
     this.format = navigator.gpu.getPreferredCanvasFormat();
     device.addEventListener('uncapturederror', (e) => {
       // Not every device can read videos directly. The canvas does it then, and nobody needs to know.
-      if (e.error.message.includes('ExternalTexture')) this.meter.direct = false;
+      if (e.error.message.includes('ExternalTexture')) this.leaveWay();
       else this.onError(`Graphics error: ${e.error.message}`);
     });
     void device.lost.then(async () => {
@@ -256,7 +268,9 @@ export class Player {
       this.captured = this.processed = this.field = this.soundFrame = -1;
       this.restartClock();
       this.pending = 0;
-      this.epoch = performance.now();
+      this.clock.restart(0);
+      this.moment.field = -1;
+      this.soundEpoch = performance.now();
       this.dirty = true;
     } finally {
       this.building = false;
@@ -268,18 +282,47 @@ export class Player {
   private capture(field: 0 | 1 | 'both'): void {
     if (!this.source || !this.chain) return;
     const begin = performance.now();
-    if (!(this.source.video && this.meter.direct && this.captureDirect(field))) this.captureThroughCanvas(field);
-    this.meter.taken(performance.now() - begin);
+    const { video, feed } = this.source;
+    const own = feed && this.deck.feedTime !== undefined;
+    const frame = own ? feed.at(this.momentOf(field)) : undefined;
+    if (own && !frame) return; // nothing decoded yet, the last picture stays
+    if (!(video && this.meter.direct && this.captureDirect(field, frame))) this.captureThroughCanvas(field, frame);
+    this.meter.taken(performance.now() - begin, frame?.time);
+  }
+
+  /**
+   * Moment of the video for the field that is captured now. Fields are spaced evenly and only follow the
+   * clock slowly, so a late refresh does not make the motion uneven.
+   */
+  private momentOf(field: 0 | 1 | 'both'): number {
+    const real = this.deck.feedTime!;
+    const { moment } = this;
+    const at = this.field - (this.field % 2) + (field === 1 ? 1 : 0);
+    const next = moment.time + (at - moment.field) / this.clock.fieldRate;
+    const error = real - next;
+    const even = this.running && this.deck.moving && moment.field >= 0 && Math.abs(error) < 0.1;
+    this.moment = { time: even ? next + error * 0.03 : real, field: at };
+    return this.moment.time;
+  }
+
+  /** The way that pictures take now does not work here, so the next one is tried. */
+  private leaveWay(): void {
+    const feed = this.source?.feed;
+    if (feed && !feed.failed) feed.failed = true;
+    else this.meter.direct = false;
+    this.meter.again();
+    this.checkAt = 0;
   }
 
   /** The GPU reads the video itself. A canvas in between takes long with large videos on some devices. */
-  private captureDirect(field: 0 | 1 | 'both'): boolean {
+  private captureDirect(field: 0 | 1 | 'both', frame: Frame | undefined): boolean {
     const chain = this.chain!;
     const video = this.source!.video!;
-    if (video.readyState < 2) return true; // nothing new yet, the last picture stays
+    if (!frame && video.readyState < 2) return true; // nothing new yet, the last picture stays
     const { std, fit: mode } = this.options;
     const { tape } = this.settings;
-    const fit = fitTo43(video.videoWidth, video.videoHeight, mode);
+    const picture = frame ?? fromElement(video);
+    const fit = fitTo43(picture.width, picture.height, mode);
     const still = tape.on && tape.rate === 0;
     try {
       if (tape.on && Math.abs(tape.rate) > 1 && !this.history.empty) {
@@ -287,19 +330,19 @@ export class Player {
         chain.compose(this.history.choose(searchStrips(std, tape, seconds), 500 / std.frameRate, performance.now()));
       } else if (still && field !== 0) {
         // A still tape gives the same field twice, the second time half a line off, so the picture trembles.
-        if (field === 'both') chain.captureVideo(0, video, fit);
-        chain.captureVideo(1, video, fit, 1);
+        if (field === 'both') chain.captureVideo(0, picture, fit);
+        chain.captureVideo(1, picture, fit, 1);
       } else {
-        chain.captureVideo(field, video, fit);
+        chain.captureVideo(field, picture, fit);
       }
       this.meter.tried(true);
     } catch {
-      this.meter.tried(false);
+      if (!this.meter.tried(false)) this.leaveWay();
       return false;
     }
     // While searching or paused the picture differs on purpose, so the check waits for normal play.
     const plain = !tape.on || tape.rate === 1;
-    if (plain && field !== 1 && performance.now() >= this.checkAt) void this.checkDirect(chain);
+    if (plain && field !== 1 && performance.now() >= this.checkAt) void this.checkDirect(chain, frame);
     return this.meter.direct;
   }
 
@@ -307,26 +350,26 @@ export class Player {
    * Some browsers may hand over videos black or not turned upright. So one picture is also taken through
    * the canvas, and if the two differ, the canvas is used from then on.
    */
-  private async checkDirect(chain: Chain): Promise<void> {
+  private async checkDirect(chain: Chain, frame: Frame | undefined): Promise<void> {
     this.checkAt = Infinity;
     const { source } = this;
     const rows = this.options.std.activeRows;
     const taken = chain.readPicture();
     const [width, height] = [120, 90];
     const small = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!;
-    drawFitted(small, source!, this.options.fit);
+    drawFitted(small, drawable(source!, frame), this.options.fit);
     const expected = coarse(small.getImageData(0, 0, width, height).data, width, height);
     const same = await taken.then((bytes) => samePicture(expected, coarse(bytes, SOURCE_WIDTH, rows)), () => undefined);
     if (this.source !== source || this.chain !== chain) return;
-    if (same === false) this.meter.direct = false;
+    if (same === false && !(frame && source!.feed!.failed)) this.leaveWay();
     if (same === undefined) this.checkAt = performance.now() + 2000;
   }
 
-  private captureThroughCanvas(field: 0 | 1 | 'both'): void {
+  private captureThroughCanvas(field: 0 | 1 | 'both', frame: Frame | undefined): void {
     const { stage } = this;
     const chain = this.chain!;
     const { tape } = this.settings;
-    drawFitted(stage, this.source!, this.options.fit);
+    drawFitted(stage, drawable(this.source!, frame), this.options.fit);
     if (!(tape.on && tape.rate === 0) || field === 0) {
       chain.capture(field, stage.canvas);
       return;
@@ -359,7 +402,8 @@ export class Player {
       this.canvas.width = width;
       this.canvas.height = height;
     }
-    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? 'original' : view, {
+    const original = view === 'second-field' ? 'original-second' : 'original';
+    this.chain!.show(this.context.getCurrentTexture(), this.comparing ? original : view, {
       ...this.options.display, scan: this.plan.scan,
     });
   }
@@ -384,7 +428,7 @@ export class Player {
     const alone = this.pending === 0;
     this.updateDisplay();
     chain.process(frame, this.settings, sound && this.soundPhase, oneField);
-    sound?.finish(chain, frame);
+    sound?.finish(chain, frame, this.soundPhase);
     this.processed = frame;
     this.times.push(begin);
     this.pending++;
@@ -401,7 +445,11 @@ export class Player {
     if (now - this.since < RATE_WINDOW_MS + 1000) return;
     const stats = this.stats;
     if (stats.rate >= stats.wanted * KEEPS_UP) return;
-    if (this.options.quality === 'auto' && !this.slow && !this.plan.oneField) {
+    if (this.options.follow && !this.tight && this.clock.fieldRate > this.options.std.frameRate * 2.02) {
+      // First the additional fields go, then half the lines.
+      this.tight = true;
+      this.restartClock();
+    } else if (this.options.quality === 'auto' && !this.slow && !this.plan.oneField) {
       this.slow = true;
       this.restartClock();
       this.onSlow({ ...stats, fast: true });
@@ -417,6 +465,7 @@ export class Player {
     const { std, display } = this.options;
     this.deck.tick();
     const { settings } = this;
+    const field = this.clock.tick(now, std.frameRate * 2, this.options.follow && !this.tight);
 
     if (!this.running) {
       if (!this.dirty || this.pending >= MAX_PENDING) return;
@@ -427,16 +476,15 @@ export class Player {
       return;
     }
 
-    const field = Math.floor(((now - this.epoch) * std.frameRate * 2) / 1000);
-    if (field < 0) return;
     if (settings.tape.on && Math.abs(settings.tape.rate) > 1 && this.deck.hasVideo) {
       const { video } = this.source;
       if (video && this.meter.direct && video.readyState >= 2) {
-        const fit = fitTo43(video.videoWidth, video.videoHeight, this.options.fit);
+        const picture = fromElement(video);
+        const fit = fitTo43(picture.width, picture.height, this.options.fit);
         try {
-          this.chain.captureVideo({ slot: this.history.add(performance.now()) }, video, fit);
+          this.chain.captureVideo({ slot: this.history.add(performance.now()) }, picture, fit);
         } catch {
-          this.meter.tried(false);
+          if (!this.meter.tried(false)) this.leaveWay();
           this.history.clear();
         }
       }
@@ -444,7 +492,7 @@ export class Player {
       this.history.clear();
     }
     // The sound goes on for every frame, whether its picture is computed or not.
-    const frame = Math.floor(field / 2);
+    const frame = Math.floor(((performance.now() - this.soundEpoch) * std.frameRate) / 1000);
     if (frame !== this.soundFrame) {
       const from = this.soundFrame < 0 ? frame : Math.max(this.soundFrame + 1, frame - MAX_SOUND_GAP);
       for (let f = from; f <= frame; f++) this.soundPhase = this.sound?.advance(std, f, settings);
@@ -467,8 +515,17 @@ export class Player {
   };
 }
 
+const fromElement = (video: HTMLVideoElement): MovingPicture =>
+  ({ image: video, width: video.videoWidth, height: video.videoHeight, rotation: 0 });
+
+/** The source as it is now, for drawing on a canvas. */
+function drawable(source: Source, frame: Frame | undefined): Source {
+  if (!frame) return source;
+  return { element: frame.image, size: () => frame, draw: frame.draw, dispose() {} };
+}
+
 /** Everything that decides how long a frame takes. */
 function workload(o: PlayerOptions): string {
   const { tape, channel } = o.settings;
-  return [o.std.name, o.motion, o.display.scan, o.quality, o.probing, tape.on && tape.generations, channel.on].join();
+  return [o.std.name, o.motion, o.follow, o.display.scan, o.quality, o.probing, tape.on && tape.generations, channel.on].join();
 }

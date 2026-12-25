@@ -13,7 +13,7 @@ What happens to a video, sample by sample:
 5. **Decoder:** its own sync, colour reference and separation. Tearing, rolling, dot crawl and false colour arise by themselves.
 6. **Display:** cropped like a TV or the full signal with blanking and sync, with CRT scanlines.
 
-Probes show the signal as a line, a spectrum or a vectorscope at six points. The result can be exported as MP4 with sound. Studio mode reduces all this to presets. The help window explains which signal every fault works on, and the Performance section tests what a device can handle. It also shows how many pictures per second a video delivers and how many of them are used.
+Probes show the signal as a line, a spectrum or a vectorscope at six points. The result can be exported as MP4 with sound. Studio mode reduces all this to presets. The help window explains which signal every fault works on, and the Performance section tests what a device can handle. It also shows how many different pictures per second reach the signal. Motion runs at 50 or 60 fields per second, in step with the screen.
 
 - [Design](docs/superpowers/specs/2026-12-24-analog-simulator-design.md)
 - [Plan for step 1](docs/superpowers/plans/2026-12-24-step-1-composite.md)

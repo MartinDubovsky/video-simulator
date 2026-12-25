@@ -33,7 +33,7 @@ export function advise(results: Measurement[]): string {
   const troubled = presets.filter(slow);
   if (!results.some(slow)) return 'This device runs everything smoothly, even five tape copies on the air.';
   if (!troubled.length) {
-    return 'This device runs all presets smoothly. Only extreme settings, such as five tape copies with both fields, may drop frames in the preview.';
+    return 'This device runs all presets smoothly. Only extreme settings, such as five tape copies on the air, may drop frames in the preview.';
   }
   if (troubled.length < presets.length) {
     return `This device is fine for lighter looks. These may drop frames in the preview: ${troubled.map((r) => r.name).join(', ')}. Sound and export are not affected.`;
@@ -48,10 +48,6 @@ const LOOKS: { name: string; preset: string; extra?: Values; extreme?: boolean }
   { name: 'Third copy', preset: 'Third copy' },
   { name: 'Pirate channel', preset: 'Pirate channel' },
   { name: 'Five copies on the air', preset: 'Pirate channel', extra: { generations: 5 }, extreme: true },
-  {
-    name: 'The same with both fields', preset: 'Pirate channel',
-    extra: { generations: 5, scanMode: 'interlaced' }, extreme: true,
-  },
 ];
 
 const BATCH = 4;
@@ -81,7 +77,7 @@ export async function runBenchmark(options: {
     const looks = LOOKS.map(({ name, preset, extra, extreme = false }) => {
       const values = { ...applyPreset(PRESETS.find((p) => p.name === preset)!, defaults()), ...extra };
       const display = toDisplay(values);
-      const plan = previewPlan({ motion: 'film', scan: display.scan, probing: false, fast: false });
+      const plan = previewPlan({ motion: 'video', scan: display.scan, probing: false, fast: false });
       return { name, extreme, plan, display, settings: toSettings(values, PAL) };
     });
     const chain = await createChain(device, PAL, 'rgba8unorm', looks[0]!.settings);
@@ -130,5 +126,5 @@ export function describe(gpu: string, results: Measurement[]): string {
     const stages = Object.entries(r.stages).map(([name, ms]) => `${name} ${ms.toFixed(1)}`).join(', ');
     return `${r.name}: ${r.ms.toFixed(1)} ms (${verdict(r.ms)})${stages && `; ${stages}`}`;
   });
-  return [`video-simulator device test 3, ${new Date().toISOString()}`, navigator.userAgent, `GPU: ${gpu}`, ...lines].join('\n');
+  return [`video-simulator device test 4, ${new Date().toISOString()}`, navigator.userAgent, `GPU: ${gpu}`, ...lines].join('\n');
 }

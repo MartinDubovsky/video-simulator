@@ -1,3 +1,5 @@
+import type { VideoFeed } from './video-feed';
+
 export type DeckMode = 'play' | 'pause' | 'forward' | 'rewind';
 
 /** Time the servo needs after a button until the picture is steady again. */
@@ -13,6 +15,9 @@ export class Deck {
   onChange: (mode: DeckMode) => void = () => {};
 
   private video: HTMLVideoElement | undefined;
+  private feed: VideoFeed | undefined;
+  /** Own time while the app decodes the video itself. It stands still until `at` is set. */
+  private own: { time: number; at: number | undefined } | undefined;
   private running = false;
   private clock = 0;
   private last = performance.now();
@@ -45,11 +50,26 @@ export class Deck {
   /** Position on the tape in seconds. */
   get position(): number {
     if (this.jump) return this.jumpTarget();
+    if (this.own) return this.feedTime! % this.feed!.duration;
     return this.video ? this.video.currentTime : this.clock;
   }
 
-  load(video: HTMLVideoElement | undefined): void {
+  /** Moment of the video to show, if the app decodes it itself. It goes on counting when the video starts over. */
+  get feedTime(): number | undefined {
+    if (!this.own) return undefined;
+    const { time, at } = this.own;
+    return at === undefined ? time : time + (performance.now() - at) / 1000;
+  }
+
+  /** The tape is really running, not waiting for the first pictures. */
+  get moving(): boolean {
+    return this.running && this.mode !== 'pause' && (!this.own || this.own.at !== undefined);
+  }
+
+  load(video: HTMLVideoElement | undefined, feed?: VideoFeed): void {
     this.video = video;
+    this.feed = feed;
+    this.own = undefined;
     this.clock = 0;
     this.jump = this.trial = undefined;
     this.first = true;
@@ -88,6 +108,7 @@ export class Deck {
     const { video, mode } = this;
     this.jump = this.trial = undefined;
     if (!video) return;
+    if (this.useFeed(video)) return;
     if (!this.running || mode === 'pause') {
       video.pause();
       return;
@@ -104,6 +125,37 @@ export class Deck {
       return;
     }
     await video.play();
+  }
+
+  /**
+   * At normal speed and in pause the pictures come from the feed and the video element rests. For
+   * searching, the element is better at leaving out pictures.
+   */
+  private useFeed(video: HTMLVideoElement): boolean {
+    const { feed, mode } = this;
+    if (feed && !feed.failed && (mode === 'play' || mode === 'pause')) {
+      video.pause();
+      if (this.own) {
+        this.own = { time: this.feedTime!, at: undefined };
+      } else {
+        this.own = { time: video.currentTime, at: undefined };
+        feed.start(video.currentTime);
+      }
+      this.startClock();
+      return true;
+    }
+    if (this.own) {
+      video.currentTime = this.position;
+      this.own = undefined;
+      feed!.stop();
+    }
+    return false;
+  }
+
+  /** Time only begins to run when there are pictures. */
+  private startClock(): void {
+    const { own, feed } = this;
+    if (own && own.at === undefined && this.running && this.mode === 'play' && feed!.ready) own.at = performance.now();
   }
 
   private startJumping(): void {
@@ -127,7 +179,10 @@ export class Deck {
     this.last = now;
     if (!this.running) return;
     const { video } = this;
-    if (!video) {
+    if (this.own) {
+      if (this.feed!.failed) void this.apply().catch(() => {});
+      else this.startClock();
+    } else if (!video) {
       this.clock = Math.max(0, this.clock + this.rate * step);
     } else if (this.trial && now - this.trial.at > TRIAL_MS) {
       const done = video.currentTime - this.trial.time;

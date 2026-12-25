@@ -1,4 +1,6 @@
 import type { Picture } from '../signal/picture';
+import { VideoFeed } from './video-feed';
+import type { Frame } from './video-feed';
 
 /** Copies a picture to a canvas of the same size. */
 export function toCanvas(p: Picture): HTMLCanvasElement {
@@ -38,6 +40,10 @@ export interface Source {
   /** Displayed size, or undefined while nothing has loaded. */
   size(): { width: number; height: number } | undefined;
   video?: HTMLVideoElement;
+  /** Draws a part of it, if `element` alone is not enough. */
+  draw?: Frame['draw'];
+  /** Pictures of the video decoded by the app. */
+  feed?: VideoFeed;
   dispose(): void;
 }
 
@@ -52,8 +58,9 @@ export function drawFitted(ctx: CanvasRenderingContext2D | OffscreenCanvasRender
   }
   ctx.imageSmoothingQuality = 'high';
   const { source: s, target: t } = fit;
-  ctx.drawImage(
-    source.element,
+  const draw: Frame['draw'] = source.draw ?? ((to, ...box) => to.drawImage(source.element, ...box));
+  draw(
+    ctx,
     s.x * size.width, s.y * size.height, s.width * size.width, s.height * size.height,
     t.x * W, t.y * H, t.width * W, t.height * H,
   );
@@ -97,11 +104,14 @@ export async function fileSource(file: File, video: HTMLVideoElement): Promise<S
     await loaded;
     if (!video.videoWidth) throw new Error('no picture');
     video.currentTime = 0.001; // makes iOS decode the first picture
+    const feed = await VideoFeed.open(file, video.duration);
     return {
       element: video,
       size: () => (video.readyState >= 2 ? { width: video.videoWidth, height: video.videoHeight } : undefined),
       video,
+      feed,
       dispose() {
+        feed?.dispose();
         video.pause();
         video.removeAttribute('src');
         video.load();

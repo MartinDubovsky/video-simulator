@@ -38,8 +38,8 @@ export type ProbePoint = 'encoder' | 'tape' | 'cable' | 'antenna' | 'receiver' |
 export const POINT_STRIDE: Record<ProbePoint, number> = {
   encoder: 1, tape: 1, cable: 1, antenna: 2, receiver: 1, decoder: 4,
 };
-export type View = 'woven' | 'first-field' | 'second-field' | 'original';
-const VIEWS: View[] = ['woven', 'first-field', 'second-field', 'original'];
+export type View = 'woven' | 'first-field' | 'second-field' | 'original' | 'original-second';
+const VIEWS: View[] = ['woven', 'first-field', 'second-field', 'original', 'original-second'];
 
 /** How the decoded frame is drawn on the screen. */
 export interface DisplaySettings {
@@ -91,6 +91,16 @@ export interface TimingReadout {
   offset: Float32Array;
 }
 
+/** A picture that the GPU can read without a copy. */
+export interface MovingPicture {
+  image: HTMLVideoElement | VideoFrame;
+  /** Size as displayed. */
+  width: number;
+  height: number;
+  /** Clockwise turn in degrees that makes the image upright. */
+  rotation: number;
+}
+
 export interface Chain {
   readonly std: Standard;
   /** Copies the current source picture for the first field (0), the second (1) or both. */
@@ -99,7 +109,7 @@ export interface Chain {
    * Takes the current picture straight from a video: for a field, or to keep it in a slot for later.
    * `shift` moves it down by rows. Fails where the browser cannot hand a video to the GPU.
    */
-  captureVideo(to: 0 | 1 | 'both' | { slot: number }, video: HTMLVideoElement, fit: Fit, shift?: number): void;
+  captureVideo(to: 0 | 1 | 'both' | { slot: number }, picture: MovingPicture, fit: Fit, shift?: number): void;
   /** The source picture of one field as RGBA bytes, `SOURCE_WIDTH` × the active rows. */
   readPicture(field?: 0 | 1): Promise<Uint8Array>;
   /** Puts both fields together from rows of pictures kept in slots. */
@@ -323,7 +333,7 @@ export async function createChain(
     fragment: { module: displayModule, entryPoint: 'rasterize', targets: [{ format: rasterFormat }] },
   });
   const rasterizeGroup = group(rasterize, { 0: params, 2: timing, 3: separated, 6: viewBuffer });
-  let raster: { texture: GPUTexture; group: GPUBindGroup } | undefined;
+  let raster: { texture: GPUTexture; groups: GPUBindGroup[] } | undefined;
   /** What the raster picture shows; empty after a new frame. */
   let rasterKey = '';
   const rasterFor = (width: number, height: number) => {
@@ -337,7 +347,8 @@ export async function createChain(
     });
     raster = {
       texture,
-      group: group(display, { 0: params, 4: pictures[0], 5: sampler, 6: viewBuffer, 7: texture }),
+      groups: pictures.map((picture) =>
+        group(display, { 0: params, 4: picture, 5: sampler, 6: viewBuffer, 7: texture })),
     };
     return raster;
   };
@@ -353,7 +364,7 @@ export async function createChain(
     vertex: { module: videoModule, entryPoint: 'corner' },
     fragment: { module: videoModule, entryPoint: 'takePicture', targets: [{ format: 'rgba8unorm' }] },
   });
-  const fitBuffer = uniform(48);
+  const fitBuffer = uniform(64);
   const slots: GPUTexture[] = [];
 
   let designed = '';
@@ -388,7 +399,7 @@ export async function createChain(
     setDisplay(source) {
       device.queue.copyExternalImageToTexture({ source }, { texture: osd }, [SOURCE_WIDTH, std.activeRows]);
     },
-    captureVideo(to, video, fit, shift = 0) {
+    captureVideo(to, picture, fit, shift = 0) {
       const size = [SOURCE_WIDTH, std.activeRows];
       const slot = typeof to === 'object' ? to.slot : undefined;
       if (slot !== undefined) slots[slot] ??= device.createTexture({ size, format: 'rgba8unorm', usage: pictureUsage });
@@ -399,9 +410,10 @@ export async function createChain(
         Math.min(4, Math.max(1, Math.ceil((pixels * share) / (goal * points) / 2)));
       device.queue.writeBuffer(fitBuffer, 0, new Float32Array([
         s.x, s.y, s.width, s.height, t.x, t.y, t.width, t.height,
-        taps(video.videoWidth, s.width, t.width, SOURCE_WIDTH), taps(video.videoHeight, s.height, t.height, std.activeRows),
+        taps(picture.width, s.width, t.width, SOURCE_WIDTH), taps(picture.height, s.height, t.height, std.activeRows),
         shift, std.activeRows,
       ]));
+      device.queue.writeBuffer(fitBuffer, 48, new Uint32Array([picture.rotation / 90]));
       const encoder = device.createCommandEncoder();
       const render = encoder.beginRenderPass({
         colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
@@ -412,7 +424,7 @@ export async function createChain(
         layout: videoPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: fitBuffer } },
-          { binding: 1, resource: device.importExternalTexture({ source: video }) },
+          { binding: 1, resource: device.importExternalTexture({ source: picture.image }) },
           { binding: 2, resource: sampler },
         ],
       }));
@@ -547,11 +559,12 @@ export async function createChain(
         render.end();
       };
       const key = [w.x0, w.x1, w.row0, settings.reveal].join();
-      if (view !== 'original' && key !== rasterKey) {
+      const original = view === 'original' || view === 'original-second';
+      if (!original && key !== rasterKey) {
         rasterKey = key;
         draw(picture.texture, rasterize, rasterizeGroup);
       }
-      draw(target, display, picture.group, timestamps('display'));
+      draw(target, display, picture.groups[view === 'original-second' ? 1 : 0]!, timestamps('display'));
       device.queue.submit([encoder.finish()]);
     },
     readSignal(point, ranges) {
