@@ -19,6 +19,7 @@ import { CHAIN, HELP } from './help';
 import { LiveSound } from './live-sound';
 import { Player } from './player';
 import type { PlayerOptions, PlayerStats } from './player';
+import type { VideoStats } from './video-meter';
 import { PRESETS, applyPreset, isActive, mergeStored, presetValues, recall, remember } from './presets';
 import type { Preset } from './presets';
 import { fileSource, patternSource } from './source';
@@ -653,11 +654,44 @@ setInterval(() => {
     return;
   }
   const { rate, wanted, frameMs, fast } = player.stats;
+  const v = player.meter.stats;
+  get('video-rate').hidden = !v;
+  if (v) get('video-rate').textContent = describeVideo(v);
   const share = (frameMs * wanted) / 1000;
   load.value = Math.min(1, share);
   line.textContent = `Now ${Math.min(rate, wanted).toFixed(0)} of ${wanted.toFixed(0)} frames/s, ${frameMs.toFixed(0)} ms per frame`
     + `${fast ? '. Preview is Fast.' : '.'}`;
 }, 500);
+
+/** One line about the video, which can be the slow part even if the simulation is fast. */
+function describeVideo(v: VideoStats): string {
+  const size = `Video ${v.width} × ${v.height}`;
+  const way = v.direct ? 'straight to the GPU' : 'through a canvas';
+  if (v.delivered === undefined || v.used === undefined) return `${size}, ${way}.`;
+  return `${size}: the browser delivers ${v.delivered.toFixed(0)} new pictures/s, ${v.used.toFixed(0)} are used, ${way}.`;
+}
+
+get('copy-status').addEventListener('click', async () => {
+  if (!player) return;
+  const { rate, wanted, frameMs, fast } = player.stats;
+  const v = player.meter.stats;
+  const text = [
+    `video-simulator status, ${new Date().toISOString()}`,
+    navigator.userAgent,
+    `Playing: ${player.playing}, recorder: ${deck.mode}, stages: ${activeStages(values).join(', ') || 'none'}`,
+    `${rate.toFixed(1)} of ${wanted.toFixed(0)} frames/s, ${frameMs.toFixed(1)} ms per frame${fast ? ', fast' : ''}`,
+    v ? `${describeVideo(v)} ${v.takeMs.toFixed(1)} ms each.` : 'No video.',
+    `Screen ${innerWidth} × ${innerHeight} at ${devicePixelRatio}`,
+  ].join('\n');
+  const button = get('copy-status');
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy current status'), 1500);
+  } catch {
+    window.prompt('Copy the status:', text);
+  }
+});
 
 function onSlow({ rate, wanted, fast }: PlayerStats): void {
   const numbers = `${rate.toFixed(0)} of ${wanted.toFixed(0)} frames/s`;

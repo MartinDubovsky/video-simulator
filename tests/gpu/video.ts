@@ -1,0 +1,82 @@
+import { createChain } from '../../src/gpu/chain';
+import { coarse, samePicture } from '../../src/app/same-picture';
+import { drawFitted, fitTo43 } from '../../src/app/source';
+import { SOURCE_WIDTH } from '../../src/signal/picture';
+import {
+  CHANNEL_DEFAULTS, DECODER_DEFAULTS, ENCODER_DEFAULTS, NO_IMPAIRMENT, TAPE_DEFAULTS,
+} from '../../src/signal/settings';
+import { PAL } from '../../src/signal/standards';
+
+declare global {
+  interface Window { video: Promise<Record<string, boolean>> }
+}
+
+/** A video that shows one drawn picture, so that nothing moves between two readings. */
+async function drawnVideo(width: number, height: number): Promise<HTMLVideoElement> {
+  const canvas = Object.assign(document.createElement('canvas'), { width, height });
+  const ctx = canvas.getContext('2d')!;
+  const draw = () => {
+    ['#c02020', '#20a040', '#3050d0', '#e0c030'].forEach((color, i) => {
+      ctx.fillStyle = color;
+      ctx.fillRect((i % 2) * width * 0.4, i > 1 ? height * 0.3 : 0, width, height);
+    });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(width * 0.7, height * 0.7, width * 0.1, height * 0.1);
+  };
+  draw();
+  const video = document.createElement('video');
+  video.muted = true;
+  video.srcObject = canvas.captureStream(30);
+  document.body.append(video);
+  setInterval(draw, 30);
+  await video.play();
+  await new Promise((done) => setTimeout(done, 1000));
+  return video;
+}
+
+async function run(): Promise<Record<string, boolean>> {
+  const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+  const std = PAL;
+  const chain = await createChain(device, std, 'rgba8unorm', {
+    encoder: ENCODER_DEFAULTS, tape: TAPE_DEFAULTS, impairments: NO_IMPAIRMENT, channel: CHANNEL_DEFAULTS, decoder: DECODER_DEFAULTS,
+  });
+  const rows = std.activeRows;
+  const results: Record<string, boolean> = {};
+  const row = (bytes: Uint8Array, y: number) => bytes.subarray(y * SOURCE_WIDTH * 4, (y + 1) * SOURCE_WIDTH * 4);
+  const close = (a: Uint8Array, b: Uint8Array) => a.every((v, i) => Math.abs(v - b[i]!) <= 2);
+
+  for (const [width, height] of [[1280, 720], [720, 1280]] as const) {
+    const video = await drawnVideo(width, height);
+    const source = { element: video, size: () => ({ width, height }), dispose() {} };
+    for (const mode of ['crop', 'letterbox'] as const) {
+      chain.captureVideo('both', video, fitTo43(width, height, mode));
+      const ctx = new OffscreenCanvas(SOURCE_WIDTH, rows).getContext('2d')!;
+      drawFitted(ctx, source, mode);
+      const expected = coarse(ctx.getImageData(0, 0, SOURCE_WIDTH, rows).data, SOURCE_WIDTH, rows);
+      for (const field of [0, 1] as const) {
+        const taken = coarse(await chain.readPicture(field), SOURCE_WIDTH, rows);
+        results[`${width} × ${height}, ${mode}, field ${field}`] = samePicture(expected, taken) === true;
+      }
+    }
+    // A still tape shows the second field one row lower.
+    const fit = fitTo43(width, height, 'crop');
+    chain.captureVideo(0, video, fit);
+    chain.captureVideo(1, video, fit, 1);
+    const [first, second] = [await chain.readPicture(0), await chain.readPicture(1)];
+    results[`${width} × ${height}, still`] = [100, 300, 500].every((y) => close(row(first, y), row(second, y + 1)));
+    // A search puts the picture together from strips of several moments.
+    chain.captureVideo({ slot: 0 }, video, fit);
+    chain.captureVideo({ slot: 2 }, video, fitTo43(width, height, 'letterbox'));
+    chain.compose([{ slot: 0, from: 0, to: 200 }, { slot: 2, from: 200, to: rows }]);
+    const both = await chain.readPicture(1);
+    chain.captureVideo(0, video, fitTo43(width, height, 'letterbox'));
+    const other = await chain.readPicture(0);
+    results[`${width} × ${height}, search`] = close(row(both, 199), row(first, 199)) && close(row(both, 200), row(other, 200));
+  }
+  if (errors.length > 0) throw new Error(errors[0]);
+  return results;
+}
+
+window.video = run();

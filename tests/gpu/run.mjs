@@ -62,6 +62,27 @@ try {
   }
 } finally {
   await browser.close();
+}
+
+// Reading videos directly only works if the whole browser runs on the software graphics card.
+const videoBrowser = await chromium.launch({
+  channel: 'chrome',
+  args: [
+    '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-angle=vulkan',
+    '--ignore-gpu-blocklist', '--enable-gpu', '--autoplay-policy=no-user-gesture-required',
+  ],
+});
+try {
+  const page = await videoBrowser.newPage();
+  page.on('console', (m) => console.log(m.text()));
+  await page.goto(`${server.resolvedUrls.local[0]}tests/gpu/video.html`);
+  await page.waitForFunction(() => 'video' in window);
+  for (const [name, ok] of Object.entries(await page.evaluate(() => window.video))) {
+    failed ||= !ok;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} video straight to the GPU, ${name}`);
+  }
+} finally {
+  await videoBrowser.close();
   await server.close();
 }
 process.exit(failed ? 1 : 0);

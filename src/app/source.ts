@@ -41,7 +41,7 @@ export interface Source {
   dispose(): void;
 }
 
-export function drawFitted(ctx: CanvasRenderingContext2D, source: Source, mode: FitMode): void {
+export function drawFitted(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, source: Source, mode: FitMode): void {
   const size = source.size();
   if (!size) return;
   const { width: W, height: H } = ctx.canvas;

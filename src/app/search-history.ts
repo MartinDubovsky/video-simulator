@@ -1,30 +1,26 @@
 import type { Strip } from '../signal/head-path';
 
-/** The last few pictures of the source, because a searching head reads from several moments in one field. */
-export class SearchHistory {
-  private readonly entries: { canvas: HTMLCanvasElement; at: number }[] = [];
+/** Pictures of the source kept on the GPU, because a searching head reads from several moments in one field. */
+export const HISTORY_SLOTS = 4;
 
-  add(draw: (ctx: CanvasRenderingContext2D) => void, width: number, height: number, now: number): void {
-    // The oldest canvas is used again.
-    const entry = this.entries.length >= 4 ? this.entries.shift()! : { canvas: document.createElement('canvas'), at: 0 };
-    const { canvas } = entry;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    draw(canvas.getContext('2d')!);
-    entry.at = now;
-    this.entries.push(entry);
+/** Keeps track of which slot holds which moment. The pictures themselves stay in the signal chain. */
+export class SearchHistory {
+  private entries: { slot: number; at: number }[] = [];
+
+  /** Slot for the picture of this moment. The oldest one is used again. */
+  add(now: number): number {
+    const slot = this.entries.length < HISTORY_SLOTS ? this.entries.length : this.entries.shift()!.slot;
+    this.entries.push({ slot, at: now });
+    return slot;
   }
 
-  /** Puts a field together from its strips. The lower ones were read later. */
-  compose(ctx: CanvasRenderingContext2D, strips: Strip[], fieldMs: number, now: number): void {
-    const { width } = ctx.canvas;
-    for (const { from, to, height } of strips) {
+  /** Which slot each strip of a field comes from. The lower ones were read later. */
+  choose(strips: Strip[], fieldMs: number, now: number): { slot: number; from: number; to: number }[] {
+    return strips.map(({ from, to, height }) => {
       const wanted = now - (1 - height) * fieldMs;
       const best = this.entries.reduce((a, b) => (Math.abs(b.at - wanted) < Math.abs(a.at - wanted) ? b : a));
-      ctx.drawImage(best.canvas, 0, from, width, to - from, 0, from, width, to - from);
-    }
+      return { slot: best.slot, from, to };
+    });
   }
 
   get empty(): boolean {
@@ -32,6 +28,6 @@ export class SearchHistory {
   }
 
   clear(): void {
-    this.entries.length = 0;
+    this.entries = [];
   }
 }

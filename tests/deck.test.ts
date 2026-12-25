@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SoundPipeline } from '../src/app/sound-pipeline';
 import { defaults, toOsd, toSettings } from '../src/app/controls';
 import { canWrite, osdText } from '../src/app/osd';
+import { HISTORY_SLOTS, SearchHistory } from '../src/app/search-history';
 import { headLevel, headPosition, searchStrips } from '../src/signal/head-path';
 import { TAPE_DEFAULTS } from '../src/signal/settings';
 import type { TapeSettings } from '../src/signal/settings';
@@ -100,5 +101,17 @@ describe('display of the recorder', () => {
         expect(canWrite(status + speed + counter + '0123456789')).toBe(true);
       }
     }
+  });
+});
+
+describe('pictures kept for searching', () => {
+  it('reuses its slots and gives lower strips later pictures', () => {
+    const history = new SearchHistory();
+    const slots = [0, 10, 20, 30, 40, 50].map((at) => history.add(at));
+    expect(slots).toEqual([0, 1, 2, 3, 0, 1]);
+    expect(Math.max(...slots)).toBeLessThan(HISTORY_SLOTS);
+    // Slots now hold 20, 30, 40 and 50 ms.
+    const strips = [{ from: 0, to: 100, height: 0 }, { from: 100, to: 200, height: 0.5 }, { from: 200, to: 300, height: 1 }];
+    expect(history.choose(strips, 20, 50).map((s) => s.slot)).toEqual([3, 0, 1]);
   });
 });
