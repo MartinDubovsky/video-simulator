@@ -784,6 +784,11 @@ dialog h2 {
 
 /* Performance */
 
+#copy-status {
+  margin-top: 10px;
+  font-size: 0.85rem;
+}
+
 #live-rate {
   margin-top: 14px;
   font-variant-numeric: tabular-nums;

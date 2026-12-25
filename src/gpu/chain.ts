@@ -21,6 +21,8 @@ import encodeShader from './shaders/encode.wgsl?raw';
 import impairShader from './shaders/impair.wgsl?raw';
 import syncShader from './shaders/sync.wgsl?raw';
 import tapeShader from './shaders/tape.wgsl?raw';
+import videoShader from './shaders/video.wgsl?raw';
+import type { Fit } from '../app/source';
 
 const WIDE_ORDER = [
   'tapeRecord', 'tapeHeads', 'tapePlay', 'tapeChroma', 'channelVideo', 'channelReceiver', 'channelNarrow',
@@ -93,6 +95,15 @@ export interface Chain {
   readonly std: Standard;
   /** Copies the current source picture for the first field (0), the second (1) or both. */
   capture(field: 0 | 1 | 'both', source: HTMLCanvasElement): void;
+  /**
+   * Takes the current picture straight from a video: for a field, or to keep it in a slot for later.
+   * `shift` moves it down by rows. Fails where the browser cannot hand a video to the GPU.
+   */
+  captureVideo(to: 0 | 1 | 'both' | { slot: number }, video: HTMLVideoElement, fit: Fit, shift?: number): void;
+  /** The source picture of one field as RGBA bytes, `SOURCE_WIDTH` × the active rows. */
+  readPicture(field?: 0 | 1): Promise<Uint8Array>;
+  /** Puts both fields together from rows of pictures kept in slots. */
+  compose(strips: { slot: number; from: number; to: number }[]): void;
   /** Picture of the recorder's display, as large as the source pictures. Used while `tape.osd` is on. */
   setDisplay(source: HTMLCanvasElement): void;
   /**
@@ -174,13 +185,10 @@ export async function createChain(
   const uniform = (size: number) =>
     device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const params = uniform(packParams(std, 0, initial).byteLength);
+  const pictureUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
+    | GPUTextureUsage.RENDER_ATTACHMENT;
   const pictures = [0, 1].map(() =>
-    device.createTexture({
-      size: [SOURCE_WIDTH, std.activeRows],
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
-        | GPUTextureUsage.RENDER_ATTACHMENT,
-    }),
+    device.createTexture({ size: [SOURCE_WIDTH, std.activeRows], format: 'rgba8unorm', usage: pictureUsage }),
   ) as [GPUTexture, GPUTexture];
   const osd = device.createTexture({
     size: [SOURCE_WIDTH, std.activeRows],
@@ -339,6 +347,15 @@ export async function createChain(
     encoder: encoded, tape: encoded, cable: encoded, receiver: encoded,
   };
 
+  const videoModule = device.createShaderModule({ code: videoShader });
+  const videoPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: videoModule, entryPoint: 'corner' },
+    fragment: { module: videoModule, entryPoint: 'takePicture', targets: [{ format: 'rgba8unorm' }] },
+  });
+  const fitBuffer = uniform(48);
+  const slots: GPUTexture[] = [];
+
   let designed = '';
   let designedTape = '';
   let designedChannel = '';
@@ -370,6 +387,68 @@ export async function createChain(
     std,
     setDisplay(source) {
       device.queue.copyExternalImageToTexture({ source }, { texture: osd }, [SOURCE_WIDTH, std.activeRows]);
+    },
+    captureVideo(to, video, fit, shift = 0) {
+      const size = [SOURCE_WIDTH, std.activeRows];
+      const slot = typeof to === 'object' ? to.slot : undefined;
+      if (slot !== undefined) slots[slot] ??= device.createTexture({ size, format: 'rgba8unorm', usage: pictureUsage });
+      const target = slot !== undefined ? slots[slot]! : pictures[to === 1 ? 1 : 0];
+      const { source: s, target: t } = fit;
+      // The sampler reads two pixels at once, so one reading per two pixels is enough.
+      const taps = (pixels: number, share: number, goal: number, points: number) =>
+        Math.min(4, Math.max(1, Math.ceil((pixels * share) / (goal * points) / 2)));
+      device.queue.writeBuffer(fitBuffer, 0, new Float32Array([
+        s.x, s.y, s.width, s.height, t.x, t.y, t.width, t.height,
+        taps(video.videoWidth, s.width, t.width, SOURCE_WIDTH), taps(video.videoHeight, s.height, t.height, std.activeRows),
+        shift, std.activeRows,
+      ]));
+      const encoder = device.createCommandEncoder();
+      const render = encoder.beginRenderPass({
+        colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      render.setPipeline(videoPipeline);
+      // The link to the video only lasts until the end of the current task.
+      render.setBindGroup(0, device.createBindGroup({
+        layout: videoPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: fitBuffer } },
+          { binding: 1, resource: device.importExternalTexture({ source: video }) },
+          { binding: 2, resource: sampler },
+        ],
+      }));
+      render.draw(3);
+      render.end();
+      if (to === 'both') encoder.copyTextureToTexture({ texture: pictures[0] }, { texture: pictures[1] }, size);
+      device.queue.submit([encoder.finish()]);
+    },
+    async readPicture(field = 0) {
+      // Rows of 960 pixels need no padding.
+      const bytesPerRow = SOURCE_WIDTH * 4;
+      const staging = device.createBuffer({
+        size: bytesPerRow * std.activeRows, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToBuffer(
+        { texture: pictures[field] }, { buffer: staging, bytesPerRow }, [SOURCE_WIDTH, std.activeRows],
+      );
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const bytes = new Uint8Array(staging.getMappedRange()).slice();
+      staging.destroy();
+      return bytes;
+    },
+    compose(strips) {
+      const encoder = device.createCommandEncoder();
+      for (const { slot, from, to } of strips) {
+        const texture = slots[slot];
+        if (!texture) continue;
+        for (const picture of pictures) {
+          encoder.copyTextureToTexture(
+            { texture, origin: [0, from] }, { texture: picture, origin: [0, from] }, [SOURCE_WIDTH, to - from],
+          );
+        }
+      }
+      device.queue.submit([encoder.finish()]);
     },
     capture(field, source) {
       const size = [SOURCE_WIDTH, std.activeRows];
@@ -520,7 +599,7 @@ export async function createChain(
       raster?.texture.destroy();
       clock?.destroy();
       clockBuffer?.destroy();
-      [...buffers, params, viewBuffer, osd, ...pictures].forEach((r) => r.destroy());
+      [...buffers, params, viewBuffer, fitBuffer, osd, ...pictures, ...slots].forEach((r) => r.destroy());
     },
   };
 }

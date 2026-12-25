@@ -11,8 +11,10 @@ import type { Deck } from './deck';
 import { Osd, osdText } from './osd';
 import type { OsdSettings } from './osd';
 import { SearchHistory } from './search-history';
-import { drawFitted } from './source';
+import { drawFitted, fitTo43 } from './source';
 import type { FitMode, Source } from './source';
+import { coarse, samePicture } from './same-picture';
+import { VideoMeter } from './video-meter';
 
 export interface PlayerOptions {
   std: Standard;
@@ -62,6 +64,11 @@ export class Player {
   onSlow: (stats: PlayerStats) => void = () => {};
   comparing = false;
 
+  /** Follows the pictures of the video on their way into the signal. */
+  readonly meter = new VideoMeter();
+
+  /** When to compare the direct way from video to GPU with the canvas. */
+  private checkAt = 0;
   private readonly history = new SearchHistory();
   private readonly osd = new Osd();
 
@@ -162,6 +169,8 @@ export class Player {
   setSource(source: Source): void {
     this.source = source;
     this.history.clear();
+    this.checkAt = 0;
+    this.meter.watch(source.video);
     this.dirty = true;
   }
 
@@ -205,7 +214,11 @@ export class Player {
     const device = await adapter.requestDevice();
     this.device = device;
     this.format = navigator.gpu.getPreferredCanvasFormat();
-    device.addEventListener('uncapturederror', (e) => this.onError(`Graphics error: ${e.error.message}`));
+    device.addEventListener('uncapturederror', (e) => {
+      // Not every device can read videos directly. The canvas does it then, and nobody needs to know.
+      if (e.error.message.includes('ExternalTexture')) this.meter.direct = false;
+      else this.onError(`Graphics error: ${e.error.message}`);
+    });
     void device.lost.then(async () => {
       if (this.device !== device) return;
       this.chain = undefined;
@@ -254,21 +267,70 @@ export class Player {
 
   private capture(field: 0 | 1 | 'both'): void {
     if (!this.source || !this.chain) return;
-    const { stage, chain, source } = this;
-    const { std, fit } = this.options;
+    const begin = performance.now();
+    if (!(this.source.video && this.meter.direct && this.captureDirect(field))) this.captureThroughCanvas(field);
+    this.meter.taken(performance.now() - begin);
+  }
+
+  /** The GPU reads the video itself. A canvas in between takes long with large videos on some devices. */
+  private captureDirect(field: 0 | 1 | 'both'): boolean {
+    const chain = this.chain!;
+    const video = this.source!.video!;
+    if (video.readyState < 2) return true; // nothing new yet, the last picture stays
+    const { std, fit: mode } = this.options;
     const { tape } = this.settings;
+    const fit = fitTo43(video.videoWidth, video.videoHeight, mode);
     const still = tape.on && tape.rate === 0;
-    if (tape.on && !still && tape.rate !== 1 && !this.history.empty) {
-      const seconds = Math.max(this.processed, 0) / std.frameRate;
-      this.history.compose(stage, searchStrips(std, tape, seconds), 500 / std.frameRate, performance.now());
-    } else {
-      drawFitted(stage, source, fit);
+    try {
+      if (tape.on && Math.abs(tape.rate) > 1 && !this.history.empty) {
+        const seconds = Math.max(this.processed, 0) / std.frameRate;
+        chain.compose(this.history.choose(searchStrips(std, tape, seconds), 500 / std.frameRate, performance.now()));
+      } else if (still && field !== 0) {
+        // A still tape gives the same field twice, the second time half a line off, so the picture trembles.
+        if (field === 'both') chain.captureVideo(0, video, fit);
+        chain.captureVideo(1, video, fit, 1);
+      } else {
+        chain.captureVideo(field, video, fit);
+      }
+      this.meter.tried(true);
+    } catch {
+      this.meter.tried(false);
+      return false;
     }
-    if (!still || field === 0) {
+    // While searching or paused the picture differs on purpose, so the check waits for normal play.
+    const plain = !tape.on || tape.rate === 1;
+    if (plain && field !== 1 && performance.now() >= this.checkAt) void this.checkDirect(chain);
+    return this.meter.direct;
+  }
+
+  /**
+   * Some browsers may hand over videos black or not turned upright. So one picture is also taken through
+   * the canvas, and if the two differ, the canvas is used from then on.
+   */
+  private async checkDirect(chain: Chain): Promise<void> {
+    this.checkAt = Infinity;
+    const { source } = this;
+    const rows = this.options.std.activeRows;
+    const taken = chain.readPicture();
+    const [width, height] = [120, 90];
+    const small = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!;
+    drawFitted(small, source!, this.options.fit);
+    const expected = coarse(small.getImageData(0, 0, width, height).data, width, height);
+    const same = await taken.then((bytes) => samePicture(expected, coarse(bytes, SOURCE_WIDTH, rows)), () => undefined);
+    if (this.source !== source || this.chain !== chain) return;
+    if (same === false) this.meter.direct = false;
+    if (same === undefined) this.checkAt = performance.now() + 2000;
+  }
+
+  private captureThroughCanvas(field: 0 | 1 | 'both'): void {
+    const { stage } = this;
+    const chain = this.chain!;
+    const { tape } = this.settings;
+    drawFitted(stage, this.source!, this.options.fit);
+    if (!(tape.on && tape.rate === 0) || field === 0) {
       chain.capture(field, stage.canvas);
       return;
     }
-    // A still tape gives the same field twice, the second time half a line off, so the picture trembles.
     if (field === 'both') chain.capture(0, stage.canvas);
     stage.drawImage(stage.canvas, 0, 1);
     chain.capture(1, stage.canvas);
@@ -368,9 +430,16 @@ export class Player {
     const field = Math.floor(((now - this.epoch) * std.frameRate * 2) / 1000);
     if (field < 0) return;
     if (settings.tape.on && Math.abs(settings.tape.rate) > 1 && this.deck.hasVideo) {
-      const { canvas } = this.stage;
-      const { source } = this;
-      this.history.add((ctx) => drawFitted(ctx, source, this.options.fit), canvas.width, canvas.height, performance.now());
+      const { video } = this.source;
+      if (video && this.meter.direct && video.readyState >= 2) {
+        const fit = fitTo43(video.videoWidth, video.videoHeight, this.options.fit);
+        try {
+          this.chain.captureVideo({ slot: this.history.add(performance.now()) }, video, fit);
+        } catch {
+          this.meter.tried(false);
+          this.history.clear();
+        }
+      }
     } else if (!this.history.empty) {
       this.history.clear();
     }
