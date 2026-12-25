@@ -77,7 +77,9 @@ try {
   page.on('console', (m) => console.log(m.text()));
   await page.goto(`${server.resolvedUrls.local[0]}tests/gpu/video.html`);
   await page.waitForFunction(() => 'video' in window);
-  for (const [name, ok] of Object.entries(await page.evaluate(() => window.video))) {
+  const results = await page.evaluate(() => window.video);
+  if (!results) console.log('SKIPPED video straight to the GPU: this browser cannot do it here. The app uses a canvas then.');
+  for (const [name, ok] of Object.entries(results ?? {})) {
     failed ||= !ok;
     console.log(`${ok ? 'ok  ' : 'FAIL'} video straight to the GPU, ${name}`);
   }

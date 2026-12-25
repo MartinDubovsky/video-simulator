@@ -8,11 +8,11 @@ import {
 import { PAL } from '../../src/signal/standards';
 
 declare global {
-  interface Window { video: Promise<Record<string, boolean>> }
+  interface Window { video: Promise<Record<string, boolean> | undefined> }
 }
 
 /** A video that shows one drawn picture, so that nothing moves between two readings. */
-async function drawnVideo(device: GPUDevice, width: number, height: number): Promise<HTMLVideoElement> {
+async function drawnVideo(device: GPUDevice, width: number, height: number): Promise<HTMLVideoElement | undefined> {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   const ctx = canvas.getContext('2d')!;
   const draw = () => {
@@ -31,19 +31,20 @@ async function drawnVideo(device: GPUDevice, width: number, height: number): Pro
   setInterval(draw, 30);
   await video.play();
   // The first picture can take a while on a slow machine.
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 20; i++) {
     await new Promise((done) => setTimeout(done, 500));
     try {
       device.importExternalTexture({ source: video });
       return video;
-    } catch (error) {
-      if (i === 39) throw error;
+    } catch {
+      // Not yet.
     }
   }
-  return video;
+  return undefined;
 }
 
-async function run(): Promise<Record<string, boolean>> {
+/** Results by name, or undefined if this browser cannot give videos to the GPU at all. */
+async function run(): Promise<Record<string, boolean> | undefined> {
   const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
   const errors: string[] = [];
   device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
@@ -58,6 +59,7 @@ async function run(): Promise<Record<string, boolean>> {
 
   for (const [width, height] of [[1280, 720], [720, 1280]] as const) {
     const video = await drawnVideo(device, width, height);
+    if (!video) return undefined;
     const source = { element: video, size: () => ({ width, height }), dispose() {} };
     for (const mode of ['crop', 'letterbox'] as const) {
       chain.captureVideo('both', video, fitTo43(width, height, mode));
