@@ -170,7 +170,6 @@ export class Player {
     this.source = source;
     this.history.clear();
     this.checkAt = 0;
-    this.meter.direct = true;
     this.meter.watch(source.video);
     this.dirty = true;
   }
@@ -293,8 +292,10 @@ export class Player {
       } else {
         chain.captureVideo(field, video, fit);
       }
+      this.meter.tried(true);
     } catch {
-      this.meter.direct = false;
+      this.meter.tried(false);
+      return false;
     }
     // While searching or paused the picture differs on purpose, so the check waits for normal play.
     const plain = !tape.on || tape.rate === 1;
@@ -435,7 +436,7 @@ export class Player {
         try {
           this.chain.captureVideo({ slot: this.history.add(performance.now()) }, video, fit);
         } catch {
-          this.meter.direct = false;
+          this.meter.tried(false);
           this.history.clear();
         }
       }

@@ -14,8 +14,12 @@ export interface VideoStats {
 const WINDOW_MS = 2000;
 
 /** Counts pictures on their way from the video to the signal, to find out where they get lost. */
+/** Failures in a row after which the GPU no longer tries to read the video directly. */
+const MAX_FAILURES = 10;
+
 export class VideoMeter {
   direct = true;
+  private failures = 0;
   private video: HTMLVideoElement | undefined;
   private delivered: number[] = [];
   private used: number[] = [];
@@ -24,10 +28,20 @@ export class VideoMeter {
   private takeMs = 0;
   private request = 0;
 
+  /**
+   * Notes whether the GPU got a picture directly. Right after loading or seeking a video there may be
+   * none for a moment, so only repeated failures end the direct way.
+   */
+  tried(ok: boolean): void {
+    this.failures = ok ? 0 : this.failures + 1;
+    if (this.failures >= MAX_FAILURES) this.direct = false;
+  }
+
   watch(video: HTMLVideoElement | undefined): void {
     if (this.video && this.request) this.video.cancelVideoFrameCallback?.(this.request);
     this.video = video;
-    this.request = this.count = this.lastUsed = this.takeMs = 0;
+    this.request = this.count = this.lastUsed = this.takeMs = this.failures = 0;
+    this.direct = true;
     this.delivered = [];
     this.used = [];
     // Asking for every picture also keeps browsers from slowing down a video that is not visible.

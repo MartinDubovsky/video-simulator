@@ -12,7 +12,7 @@ declare global {
 }
 
 /** A video that shows one drawn picture, so that nothing moves between two readings. */
-async function drawnVideo(width: number, height: number): Promise<HTMLVideoElement> {
+async function drawnVideo(device: GPUDevice, width: number, height: number): Promise<HTMLVideoElement> {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   const ctx = canvas.getContext('2d')!;
   const draw = () => {
@@ -30,7 +30,16 @@ async function drawnVideo(width: number, height: number): Promise<HTMLVideoEleme
   document.body.append(video);
   setInterval(draw, 30);
   await video.play();
-  await new Promise((done) => setTimeout(done, 1000));
+  // The first picture can take a while on a slow machine.
+  for (let i = 0; i < 40; i++) {
+    await new Promise((done) => setTimeout(done, 500));
+    try {
+      device.importExternalTexture({ source: video });
+      return video;
+    } catch (error) {
+      if (i === 39) throw error;
+    }
+  }
   return video;
 }
 
@@ -48,7 +57,7 @@ async function run(): Promise<Record<string, boolean>> {
   const close = (a: Uint8Array, b: Uint8Array) => a.every((v, i) => Math.abs(v - b[i]!) <= 2);
 
   for (const [width, height] of [[1280, 720], [720, 1280]] as const) {
-    const video = await drawnVideo(width, height);
+    const video = await drawnVideo(device, width, height);
     const source = { element: video, size: () => ({ width, height }), dispose() {} };
     for (const mode of ['crop', 'letterbox'] as const) {
       chain.captureVideo('both', video, fitTo43(width, height, mode));
