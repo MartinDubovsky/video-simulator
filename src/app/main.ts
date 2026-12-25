@@ -9,8 +9,10 @@ import { rasterWindow } from '../signal/window';
 import { AudioStore } from './audio-store';
 import { advise, describe, runBenchmark, verdict } from './benchmark';
 import type { Measurement } from './benchmark';
-import { BLOCKS, activeStages, toDisplay, toSettings } from './controls';
+import { BLOCKS, activeStages, toDisplay, toOsd, toSettings } from './controls';
 import type { Block, Control, Values } from './controls';
+import { Deck } from './deck';
+import type { DeckMode } from './deck';
 import { exportVideo } from './exporter';
 import { Fullscreen } from './fullscreen';
 import { CHAIN, HELP } from './help';
@@ -54,6 +56,7 @@ let audio: AudioStore | undefined;
 /** The GPU is busy with an export or the device test. */
 let busy = false;
 const sound = new LiveSound();
+const deck = new Deck();
 
 const standard = (): Standard => (values.std === 'NTSC' ? NTSC : PAL);
 const options = (): PlayerOptions => ({
@@ -62,6 +65,7 @@ const options = (): PlayerOptions => ({
   motion: values.motion === 'video' ? 'video' : 'film',
   fit: values.fit === 'letterbox' ? 'letterbox' : 'crop',
   display: toDisplay(values),
+  osd: toOsd(values),
   quality: values.quality === 'fast' || values.quality === 'exact' ? values.quality : 'auto',
   probing: probe !== 'none',
 });
@@ -81,6 +85,7 @@ function setSource(next: Source, name?: PatternName, file?: File, store?: AudioS
   videoFile = file;
   audio = store;
   player?.setSource(next);
+  deck.load(next.video);
   sound.setMedia(store, next.video);
   previous?.dispose();
   oldAudio?.dispose();
@@ -91,15 +96,13 @@ function setSource(next: Source, name?: PatternName, file?: File, store?: AudioS
 const usePattern = (name: PatternName) => setSource(patternSource(PATTERNS[name](standard())), name);
 
 async function setPlaying(on: boolean): Promise<void> {
-  if (on && source?.video) {
-    try {
-      await source.video.play();
-    } catch {
-      say('Tap Play to start the video.');
-      on = false;
-    }
+  try {
+    await deck.setRunning(on);
+  } catch {
+    say('Tap Play to start the video.');
+    on = false;
+    await deck.setRunning(false);
   }
-  if (!on) source?.video?.pause();
   player?.setPlaying(on);
   for (const button of [playButton, get('overlay-play')]) button.textContent = on ? 'Pause' : 'Play';
 }
@@ -169,6 +172,28 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// ---- Video recorder ----
+
+const showDeck = (mode: DeckMode) => document.querySelectorAll<HTMLElement>('[data-deck]').forEach((button) =>
+  button.setAttribute('aria-pressed', String(button.dataset.deck === mode)));
+deck.onChange = (mode) => {
+  showDeck(mode);
+  player?.refresh();
+};
+showDeck(deck.mode);
+document.querySelectorAll<HTMLElement>('[data-deck]').forEach((button) =>
+  button.addEventListener('click', async () => {
+    const mode = button.dataset.deck as DeckMode;
+    try {
+      // Play pressed again brings the display back, as on a real recorder.
+      if (mode === 'play' && deck.mode === 'play') deck.touch();
+      else await deck.set(mode);
+      if (!player?.playing) await setPlaying(true);
+    } catch {
+      say('The browser could not change the speed of this video.');
+    }
+  }));
+
 // ---- Comparison ----
 
 let held = false;
@@ -227,8 +252,23 @@ function change(id: string, value: Values[string]): void {
   applyValues();
 }
 
+let lastOsd: string | undefined = JSON.stringify(toOsd(values));
+
 function applyValues(): void {
   sound.tone = values['tone.on'] === true;
+  const rate = Number(values.searchRate);
+  if (rate !== deck.searchRate) {
+    deck.searchRate = rate;
+    // A search that is going on continues at the new speed.
+    if (Math.abs(deck.rate) > 1) void deck.setRunning(player?.playing ?? false).catch(() => {});
+  }
+  // Without a tape there is nothing to operate.
+  if (values['tape.on'] !== true) void deck.set('play').catch(() => {});
+  const osd = JSON.stringify(toOsd(values));
+  if (osd !== lastOsd) {
+    lastOsd = osd;
+    deck.touch();
+  }
   player?.update(options());
   updateVisibility();
   remember('settings', values);
@@ -359,6 +399,7 @@ function updateVisibility(): void {
     pointSelect.value = 'cable';
     point = 'cable';
   }
+  document.body.classList.toggle('taped', values['tape.on'] === true);
   const stages = activeStages(values);
   get('in-use').querySelector('p')!.textContent =
     stages.length ? `In use: ${stages.join(' · ')}` : 'In use: nothing, the signal is clean';
@@ -772,6 +813,7 @@ function onFrame(chain: Chain): void {
 // ---- Start ----
 
 async function start(): Promise<void> {
+  deck.searchRate = Number(values.searchRate);
   renderControls();
   renderPresets();
   const stored = recall<{ gpu: string; results: Measurement[] } | null>('benchmark', null);
@@ -788,7 +830,7 @@ async function start(): Promise<void> {
     return;
   }
   try {
-    player = new Player(screen, options());
+    player = new Player(screen, deck, options());
     player.sound = sound;
     sound.tone = values['tone.on'] === true;
     player.onFrame = onFrame;

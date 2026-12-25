@@ -8,6 +8,7 @@ import { SOURCE_WIDTH } from '../signal/picture';
 import { SOUND_RATE, blockLength, blockStart } from '../signal/sound';
 import { rasterWindow } from '../signal/window';
 import { AudioStore, testTone } from './audio-store';
+import { Osd, osdText } from './osd';
 import type { PlayerOptions } from './player';
 import { SoundPipeline } from './sound-pipeline';
 import { drawFitted, fitTo43 } from './source';
@@ -41,7 +42,10 @@ function drawSample(ctx: CanvasRenderingContext2D, sample: VideoSample, mode: Fi
 /** Runs every frame through the chain, without hurry, and writes an MP4 file. */
 export async function exportVideo(job: ExportJob): Promise<Blob> {
   const { options, signal, width } = job;
-  const { std, settings, display } = options;
+  const { std, display, osd } = options;
+  // An export is one uninterrupted playback, with the display of the recorder if it is on.
+  const settings = { ...options.settings, tape: { ...options.settings.tape, osd: osd !== undefined } };
+  const recorder = new Osd();
   const { aspect } = rasterWindow(std, display);
   const height = 2 * Math.round(width / aspect / 2);
   // Separate fields need twice as many pictures.
@@ -150,6 +154,8 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
       await audio?.prepare(at, 1);
       const dry = audio?.read(at, count) ?? (job.tone && !job.file ? testTone(at, count) : new Float32Array(count));
       const { taped, phase } = pipeline.send(dry, settings);
+      const shown = osd && recorder.render(std, osd, osdText(osd, 'play', at, at));
+      if (shown) chain.setDisplay(shown);
       chain.process(f, settings, phase);
       const heard = phase ? pipeline.receive(await chain.readSound(f), count) : taped;
       if (sound) {

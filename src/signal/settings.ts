@@ -49,6 +49,14 @@ export interface TapeSettings {
   /** Replace dropouts with the line before. */
   dropoutCompensation: boolean;
   audio: 'linear' | 'hifi';
+  /** Two heads leave noise in the still picture, four can avoid it. */
+  heads: 2 | 4;
+  /** Tape speed during playback of the last copy: 1 = normal, 0 = still, others = search. */
+  rate: number;
+  /** 1 while the servo has lost the tracks after a change of speed, 0 when settled. */
+  unrest: number;
+  /** Mix in the display of the recorder. */
+  osd: boolean;
   seed: number;
 }
 
@@ -108,7 +116,7 @@ export const NO_IMPAIRMENT: ImpairmentSettings = {
 
 export const TAPE_DEFAULTS: TapeSettings = {
   on: false, speed: 'SP', generations: 1, wear: 0.2, tracking: 0, timebase: 100e-9,
-  dropoutCompensation: true, audio: 'linear', seed: 1,
+  dropoutCompensation: true, audio: 'linear', heads: 2, rate: 1, unrest: 0, osd: false, seed: 1,
 };
 
 export const CHANNEL_DEFAULTS: ChannelSettings = {

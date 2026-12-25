@@ -93,6 +93,8 @@ export interface Chain {
   readonly std: Standard;
   /** Copies the current source picture for the first field (0), the second (1) or both. */
   capture(field: 0 | 1 | 'both', source: HTMLCanvasElement): void;
+  /** Picture of the recorder's display, as large as the source pictures. Used while `tape.osd` is on. */
+  setDisplay(source: HTMLCanvasElement): void;
   /**
    * Runs one frame through the whole chain. `sound` is the phase of the sound carrier from
    * `SoundTransmitter`; without it the carrier is silent. With `oneField`, only the first field is
@@ -180,6 +182,11 @@ export async function createChain(
         | GPUTextureUsage.RENDER_ATTACHMENT,
     }),
   ) as [GPUTexture, GPUTexture];
+  const osd = device.createTexture({
+    size: [SOURCE_WIDTH, std.activeRows],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
   const group = (pipeline: GPUPipelineBase, resources: Record<number, GPUBuffer | GPUTexture | GPUSampler>) =>
@@ -209,7 +216,7 @@ export async function createChain(
     readCarrier: [tapeModule, 'samples', { 0: params, 4: phases, 5: blockPhases, 6: envelope, 9: tapeCarrier, 15: wide }],
     readColor: [tapeModule, 'samples', { 0: params, 6: envelope, 11: tapeColor, 15: wide }],
     deemphasize: [tapeModule, 'samples', { 0: params, 3: workB, 8: tapeCarrier, 15: wide }],
-    assemble: [tapeModule, 'samples', { 0: params, 3: taped, 6: envelope, 7: motion, 10: workB, 12: tapeColor }],
+    assemble: [tapeModule, 'samples', { 0: params, 3: taped, 6: envelope, 7: motion, 10: workB, 12: tapeColor, 13: osd, 14: sampler }],
     displace: [impairModule, 'samples', { 0: params }],
     distort: [impairModule, 'samples', { 0: params, 1: coeffs }],
     addInterference: [impairModule, 'samples', { 0: params }],
@@ -361,6 +368,9 @@ export async function createChain(
 
   return {
     std,
+    setDisplay(source) {
+      device.queue.copyExternalImageToTexture({ source }, { texture: osd }, [SOURCE_WIDTH, std.activeRows]);
+    },
     capture(field, source) {
       const size = [SOURCE_WIDTH, std.activeRows];
       device.queue.copyExternalImageToTexture({ source }, { texture: pictures[field === 1 ? 1 : 0] }, size);
@@ -510,7 +520,7 @@ export async function createChain(
       raster?.texture.destroy();
       clock?.destroy();
       clockBuffer?.destroy();
-      [...buffers, params, viewBuffer, ...pictures].forEach((r) => r.destroy());
+      [...buffers, params, viewBuffer, osd, ...pictures].forEach((r) => r.destroy());
     },
   };
 }

@@ -4,8 +4,13 @@ import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
+import { searchStrips } from '../signal/head-path';
 import { planField, previewPlan } from './clock';
 import type { PreviewPlan } from './clock';
+import type { Deck } from './deck';
+import { Osd, osdText } from './osd';
+import type { OsdSettings } from './osd';
+import { SearchHistory } from './search-history';
 import { drawFitted } from './source';
 import type { FitMode, Source } from './source';
 
@@ -15,6 +20,8 @@ export interface PlayerOptions {
   motion: 'film' | 'video';
   fit: FitMode;
   display: DisplaySettings;
+  /** Display of the video recorder, if it is switched on. */
+  osd: OsdSettings | undefined;
   /** `auto` computes one field instead of two when the device cannot keep up, `fast` always. */
   quality: 'auto' | 'exact' | 'fast';
   /** A probe needs both fields. */
@@ -55,6 +62,9 @@ export class Player {
   onSlow: (stats: PlayerStats) => void = () => {};
   comparing = false;
 
+  private readonly history = new SearchHistory();
+  private readonly osd = new Osd();
+
   private device: GPUDevice | undefined;
   private context: GPUCanvasContext;
   private format: GPUTextureFormat = 'bgra8unorm';
@@ -83,7 +93,7 @@ export class Player {
   /** Size of the canvas on screen, in device pixels. */
   private screenSize = { width: 0, height: 0 };
 
-  constructor(private readonly canvas: HTMLCanvasElement, private options: PlayerOptions) {
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly deck: Deck, private options: PlayerOptions) {
     this.context = canvas.getContext('webgpu') as GPUCanvasContext;
     this.stage = document.createElement('canvas').getContext('2d')!;
     new ResizeObserver(([entry]) => {
@@ -151,6 +161,7 @@ export class Player {
 
   setSource(source: Source): void {
     this.source = source;
+    this.history.clear();
     this.dirty = true;
   }
 
@@ -227,6 +238,8 @@ export class Player {
       this.stage.canvas.height = std.activeRows;
       this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
       this.chain = chain;
+      this.osd.forget();
+      this.history.clear();
       this.captured = this.processed = this.field = this.soundFrame = -1;
       this.restartClock();
       this.pending = 0;
@@ -241,8 +254,40 @@ export class Player {
 
   private capture(field: 0 | 1 | 'both'): void {
     if (!this.source || !this.chain) return;
-    drawFitted(this.stage, this.source, this.options.fit);
-    this.chain.capture(field, this.stage.canvas);
+    const { stage, chain, source } = this;
+    const { std, fit } = this.options;
+    const { tape } = this.settings;
+    const still = tape.on && tape.rate === 0;
+    if (tape.on && !still && tape.rate !== 1 && !this.history.empty) {
+      const seconds = Math.max(this.processed, 0) / std.frameRate;
+      this.history.compose(stage, searchStrips(std, tape, seconds), 500 / std.frameRate, performance.now());
+    } else {
+      drawFitted(stage, source, fit);
+    }
+    if (!still || field === 0) {
+      chain.capture(field, stage.canvas);
+      return;
+    }
+    // A still tape gives the same field twice, the second time half a line off, so the picture trembles.
+    if (field === 'both') chain.capture(0, stage.canvas);
+    stage.drawImage(stage.canvas, 0, 1);
+    chain.capture(1, stage.canvas);
+  }
+
+  /** Settings with the momentary state of the recorder. */
+  private get settings(): ChainSettings {
+    const { settings, osd } = this.options;
+    if (!settings.tape.on) return settings;
+    const { rate, unrest } = this.deck;
+    return { ...settings, tape: { ...settings.tape, rate, unrest, osd: osd !== undefined } };
+  }
+
+  private updateDisplay(): void {
+    const { osd, std } = this.options;
+    if (!osd || !this.chain) return;
+    const { mode, since, position } = this.deck;
+    const picture = this.osd.render(std, osd, osdText(osd, mode, since, position));
+    if (picture) this.chain.setDisplay(picture);
   }
 
   private show(view: View): void {
@@ -275,7 +320,8 @@ export class Player {
     const sound = this.running ? this.sound : undefined;
     const begin = performance.now();
     const alone = this.pending === 0;
-    chain.process(frame, this.options.settings, sound && this.soundPhase, oneField);
+    this.updateDisplay();
+    chain.process(frame, this.settings, sound && this.soundPhase, oneField);
     sound?.finish(chain, frame);
     this.processed = frame;
     this.times.push(begin);
@@ -306,7 +352,9 @@ export class Player {
   private readonly tick = (now: number): void => {
     requestAnimationFrame(this.tick);
     if (!this.chain || !this.source) return;
-    const { std, settings, display } = this.options;
+    const { std, display } = this.options;
+    this.deck.tick();
+    const { settings } = this;
 
     if (!this.running) {
       if (!this.dirty || this.pending >= MAX_PENDING) return;
@@ -319,6 +367,13 @@ export class Player {
 
     const field = Math.floor(((now - this.epoch) * std.frameRate * 2) / 1000);
     if (field < 0) return;
+    if (settings.tape.on && Math.abs(settings.tape.rate) > 1 && this.deck.hasVideo) {
+      const { canvas } = this.stage;
+      const { source } = this;
+      this.history.add((ctx) => drawFitted(ctx, source, this.options.fit), canvas.width, canvas.height, performance.now());
+    } else if (!this.history.empty) {
+      this.history.clear();
+    }
     // The sound goes on for every frame, whether its picture is computed or not.
     const frame = Math.floor(field / 2);
     if (frame !== this.soundFrame) {

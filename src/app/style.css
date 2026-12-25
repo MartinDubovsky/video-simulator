@@ -74,7 +74,13 @@ main {
 
 .view {
   --aspect: calc(4 / 3);
+  /* Height of the recorder's buttons, which only exist with a tape */
+  --vcr: 0px;
   flex: none;
+}
+
+.taped .view {
+  --vcr: 44px;
 }
 
 .picture {
@@ -149,18 +155,23 @@ main {
   position: absolute;
   bottom: calc(16px + env(safe-area-inset-bottom));
   left: 50%;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
+  width: max-content;
+  max-width: 94vw;
   translate: -50%;
   transition: opacity 0.2s;
 }
 
-.fullscreen .picture {
+.fullscreen .view .picture {
   position: fixed;
   inset: 0;
   z-index: 10;
   display: grid;
   place-items: center;
   width: 100%;
+  margin: 0;
   background: #000;
 }
 
@@ -170,6 +181,17 @@ main {
 
 .fullscreen .overlay {
   display: flex;
+}
+
+.overlay .vcr {
+  flex-basis: 100%;
+  justify-content: center;
+  padding: 0;
+}
+
+.overlay .vcr button {
+  flex: 0 0 56px;
+  min-height: 44px;
 }
 
 .fullscreen .corner,
@@ -258,7 +280,7 @@ main {
 /* With a probe on, a phone needs the height for the settings. */
 @media (max-width: 899px) and (orientation: portrait) {
   .probing .picture {
-    width: min(100%, 31dvh * var(--aspect));
+    width: min(100%, (31dvh - var(--vcr) / 2) * var(--aspect));
   }
 
   .probing #probe {
@@ -268,6 +290,34 @@ main {
   .probing [data-probe='vectors'] #probe {
     height: 156px;
   }
+}
+
+/* Buttons of the video recorder */
+
+.vcr {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 6px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.taped .vcr {
+  display: flex;
+}
+
+.vcr button {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 38px;
+  padding: 0;
+}
+
+.vcr svg {
+  width: 20px;
+  fill: currentColor;
 }
 
 /* Studio hides most settings, so one line tells what is at work */
@@ -867,20 +917,25 @@ input[type='range'] {
 
   /* Without a probe the picture takes its place. */
   .picture {
-    width: min(100%, (100dvh - 134px) * var(--aspect));
+    width: min(100%, (100dvh - 134px - var(--vcr)) * var(--aspect));
   }
 
   .probing .picture {
-    width: min(100%, (100dvh - 372px) * var(--aspect));
+    width: min(100%, (100dvh - 372px - var(--vcr)) * var(--aspect));
   }
 
   .transport,
+  .view > .vcr,
   #in-use,
   .probe {
     width: 100%;
     max-width: 1100px;
     margin: 0 auto;
     padding-inline: 0;
+  }
+
+  .view > .vcr button {
+    flex: 0 0 64px;
   }
 
   .transport {
@@ -939,7 +994,7 @@ input[type='range'] {
   }
 
   .picture {
-    width: min(100%, (100dvh - 92px) * var(--aspect));
+    width: min(100%, (100dvh - 92px - var(--vcr)) * var(--aspect));
   }
 
   .transport {
@@ -980,7 +1035,7 @@ input[type='range'] {
   #probe-panel {
     position: absolute;
     right: 12px;
-    bottom: 92px;
+    bottom: calc(92px + var(--vcr));
     left: 12px;
     padding: 2px 6px;
     border-radius: 6px;

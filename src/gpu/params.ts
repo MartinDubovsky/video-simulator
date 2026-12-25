@@ -99,6 +99,8 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
     tapeChromaNoise: ['f32', noise.chroma * Math.SQRT1_2],
     tapeSeed: ['u32', t.seed],
     dropoutCompensation: flag(t.dropoutCompensation),
+    // The display comes from the last recorder, not from the tape.
+    osd: flag(t.osd && generation === t.generations - 1),
     blankingCarrier: ['f32', blanking],
     modulationDepth: ['f32', depth],
     soundLevel: ['f32', SOUND_LEVEL],

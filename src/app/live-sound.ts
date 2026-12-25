@@ -4,7 +4,7 @@ import { blockLength } from '../signal/sound';
 import type { Standard } from '../signal/standards';
 import { testTone } from './audio-store';
 import type { AudioStore } from './audio-store';
-import { SoundPipeline } from './sound-pipeline';
+import { SoundPipeline, isMuted } from './sound-pipeline';
 
 /** Sound waits this long before it is played, at first. The player asks for more when it runs dry. */
 const BUFFER_SECONDS = 0.1;
@@ -68,8 +68,10 @@ export class LiveSound {
       const latency = this.buffered + (this.context!.outputLatency || 0.02) - 1 / std.frameRate;
       const wanted = this.video.currentTime + latency;
       if (Math.abs(this.position - wanted) > TOLERANCE_SECONDS) this.position = wanted;
-      void this.store?.prepare(this.position);
-      source = this.store?.read(this.position, length) ?? new Float32Array(length);
+      // Decoding the sound of a searched tape would only cost time.
+      const silent = isMuted(settings) && !this.original;
+      if (!silent) void this.store?.prepare(this.position);
+      source = (!silent && this.store?.read(this.position, length)) || new Float32Array(length);
     } else {
       source = this.tone ? testTone(this.position, length) : new Float32Array(length);
     }
