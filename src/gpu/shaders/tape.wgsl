@@ -14,6 +14,8 @@
 @group(0) @binding(10) var<storage, read> demodulated: array<f32>;
 @group(0) @binding(11) var<storage, read_write> colorOut: array<u32>;
 @group(0) @binding(12) var<storage, read> colorIn: array<u32>;
+@group(0) @binding(13) var display: texture_2d<f32>;
+@group(0) @binding(14) var displaySampler: sampler;
 
 const TURN = 6.283185307;
 const ENVELOPE_STEP = 16u;
@@ -177,5 +179,18 @@ fn assemble(@builtin(global_invocation_id) id: vec3u) {
   let c = w.x * color(i - 1) + w.y * color(i) + w.z * color(i + 1) + w.w * color(i + 2);
   let turned = vec2f(c.x * cos(m.y) - c.y * sin(m.y), c.x * sin(m.y) + c.y * cos(m.y));
   let q = quarter(n);
-  signalOut[n] = y + turned.x * SIN4[q] + turned.y * COS4[q];
+  var out = y + turned.x * SIN4[q] + turned.y * COS4[q];
+  if (p.osd == 1u) {
+    // The character generator follows the sync of the tape, so it moves along with the picture.
+    let shown = lineAt(wrapped(i32(n) + i32(floor(m.x))));
+    let row = pictureRow(shown.line);
+    let x = (shown.pos + fract(m.x) - p.activeStart) / p.activeSamples;
+    if (row >= 0 && x >= 0 && x < 1) {
+      let c = textureSampleLevel(display, displaySampler, vec2f(x, (f32(row) + 0.5) / f32(p.rows)), 0);
+      let luma = dot(c.rgb, vec3f(0.299, 0.587, 0.114));
+      let wave = 0.492 * (c.b - luma) * SIN4[q] + vSwitch(shown.line) * 0.877 * (c.r - luma) * COS4[q];
+      out = mix(out, p.setup + (1.0 - p.setup) * (luma + wave), c.a);
+    }
+  }
+  signalOut[n] = out;
 }

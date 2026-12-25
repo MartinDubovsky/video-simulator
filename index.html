@@ -23,6 +23,12 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
           </button>
           <div class="overlay">
+            <div class="vcr" role="group" aria-label="Video recorder">
+              <button type="button" data-deck="rewind" aria-label="Rewind search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14L3 12zM21 5v14l-9-7z" /></svg></button>
+              <button type="button" data-deck="play" aria-label="Play tape"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z" /></svg></button>
+              <button type="button" data-deck="pause" aria-label="Pause tape"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg></button>
+              <button type="button" data-deck="forward" aria-label="Forward search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l9 7-9 7zM12 5l9 7-9 7z" /></svg></button>
+            </div>
             <button id="overlay-play" type="button">Pause</button>
             <button id="overlay-sound" type="button">Sound</button>
             <button id="exit-fullscreen" type="button">Exit</button>
@@ -33,6 +39,13 @@
           <button id="compare" type="button" aria-pressed="false">Original</button>
           <button id="mute" type="button" aria-pressed="false">Sound</button>
           <span id="readout"></span>
+        </div>
+        <div class="vcr" role="group" aria-label="Video recorder">
+          <span>VCR</span>
+          <button type="button" data-deck="rewind" aria-label="Rewind search" title="Rewind search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14L3 12zM21 5v14l-9-7z" /></svg></button>
+          <button type="button" data-deck="play" aria-label="Play tape" title="Play tape"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z" /></svg></button>
+          <button type="button" data-deck="pause" aria-label="Pause tape" title="Pause tape"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg></button>
+          <button type="button" data-deck="forward" aria-label="Forward search" title="Forward search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l9 7-9 7zM12 5l9 7-9 7z" /></svg></button>
         </div>
         <div id="in-use">
           <p></p>

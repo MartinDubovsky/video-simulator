@@ -48,6 +48,16 @@ export const HELP: Record<string, HelpEntry> = {
     how: 'When the carrier falls below 30 %, the recorder repeats the signal from two lines before (PAL) or one line before (NTSC), so that the colour phase still fits.',
     see: 'Switch it off with high wear: the holes turn into bright and dark streaks.',
   },
+  deck: {
+    signal: `${LUMA_FM}: its strength along the path of the heads`,
+    how: 'Tracks lie side by side, one field each, written alternately by two heads with differently tilted gaps. A head reads only tracks of its own tilt. When the tape stands or runs fast, the head crosses tracks, and in between only noise is left. At 7× it crosses 6 tracks forwards and 8 backwards, which makes 3 and 4 bars. Each strip between them comes from another moment. The sound is muted, as in real recorders.',
+    see: 'Search during fast movement: the strips do not fit together. Pause with 2 heads leaves noise at the top and bottom, 4 heads almost none. In LP and EP the strips are also shifted sideways.',
+  },
+  osd: {
+    signal: 'Composite video leaving the recorder',
+    how: 'A character generator, locked to the sync pulses of the tape, replaces the signal at the dots of its letters.',
+    see: 'The letters stay clean on a worn tape and wobble along with the picture. Add noise in Impairments or a weak antenna, and they get noisy too.',
+  },
   tapeAudio: {
     signal: 'Sound: a magnetic track at the tape’s edge, or the rotating heads',
     how: 'The linear track is a filter at 10, 7 or 4.8 kHz depending on tape speed, with hiss, saturation and changing pitch. Hi-Fi keeps the full range, but every change of heads leaves a gap filled with noise when tracking is poor.',

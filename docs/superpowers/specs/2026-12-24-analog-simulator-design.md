@@ -138,6 +138,13 @@ The owner asked for the remaining steps in one go. Decisions made while building
 
 Time-base errors, wow and flutter come from seeded random curves on several time scales, without periodic parts. A test limits how much energy any two frequencies may hold.
 
+## 5f. Operating the recorder
+
+- **Pause and search** follow from the path of the heads across the tracks (`head-path.ts`). A head reads only tracks of its own tilt, so at n times speed it meets (n - 1) / 2 bars of noise, one more backwards. The picture between the bars comes from different moments. A still picture shows one field twice, half a line apart, with noise at the edges unless there are four heads. The sound is muted, and after every change of speed the servo needs about half a second.
+- The video element runs at the search speed. Where a browser cannot do that, and always for rewinding, the app jumps through the video. At the beginning of the tape, rewinding changes to playback.
+- Only the last copy is affected. An export is always one uninterrupted playback.
+- **On-screen display:** status, tape speed and counter from a character generator, inserted into the composite signal as it leaves the recorder and locked to the sync of the tape. It can disappear five seconds after playback has started; Play brings it back.
+
 ## 6. Technology (builder's call)
 
 - TypeScript and Vite; signal processing in WebGPU compute shaders.

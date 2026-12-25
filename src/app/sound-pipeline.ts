@@ -2,6 +2,9 @@ import type { ChainSettings } from '../gpu/params';
 import { SOUND_STEP, SoundReceiver, SoundTransmitter, TapeSound, soundCount, soundOffset } from '../signal/sound';
 import type { Standard } from '../signal/standards';
 
+/** Recorders switch the sound off at every speed but the normal one, and until the servo has settled. */
+export const isMuted = ({ tape }: ChainSettings): boolean => tape.on && (tape.rate !== 1 || tape.unrest > 0.2);
+
 /** The way of the sound through tape and channel, frame by frame. */
 export class SoundPipeline {
   private readonly transmitter: SoundTransmitter;
@@ -16,12 +19,14 @@ export class SoundPipeline {
 
   /** Sound after the tape and, if there is a channel, the carrier phase for the GPU. */
   send(audio: Float32Array, s: ChainSettings): { taped: Float32Array; phase?: Float32Array } {
-    const key = s.tape.on ? JSON.stringify(s.tape) : '';
+    const { on, speed, generations, wear, tracking, timebase, audio: track, seed } = s.tape;
+    const key = on ? [speed, generations, wear, tracking, timebase, track, seed].join() : '';
     if (key !== this.tapeKey) {
       this.tapeKey = key;
       this.tape = s.tape.on ? new TapeSound(s.tape) : undefined;
     }
-    const taped = this.tape ? this.tape.process(audio, this.std) : audio;
+    let taped = this.tape ? this.tape.process(audio, this.std) : audio;
+    if (isMuted(s)) taped = new Float32Array(audio.length);
     return s.channel.on ? { taped, phase: this.transmitter.modulate(taped) } : { taped };
   }
 

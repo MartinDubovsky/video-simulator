@@ -1,3 +1,4 @@
+import { SWITCH_LINES, headLevel, headPosition, scanHeight, trackAt } from './head-path';
 import { gaussian, pcg } from './noise';
 import type { TapeSettings } from './settings';
 import type { Standard } from './standards';
@@ -13,9 +14,6 @@ export interface TapeMotion {
   /** Playback level of the heads, 1 = full. */
   envelope: Float32Array;
 }
-
-/** Lines before the vertical sync at which the rotating heads change over. */
-const SWITCH_LINES = 6.5;
 
 const uniform = (seed: number, frame: number, n: number): number =>
   pcg((n ^ pcg((frame ^ pcg(seed)) >>> 0)) >>> 0) / 2 ** 32;
@@ -33,7 +31,10 @@ export function tapeMotion(std: Standard, s: TapeSettings, frame: number, genera
   const seed = (s.seed * 101 + generation) >>> 0;
   const perField = std.lines / 2;
   const lines = new Float32Array((std.lines + 1) * 2);
-  const error = s.timebase * std.sampleRate;
+  // Copies were recorded in normal playback. Only the last one is on the deck that is being operated.
+  const deck = generation === s.generations - 1 ? s : { ...s, rate: 1, unrest: 0 };
+  const special = deck.rate !== 1 || deck.unrest > 0;
+  const error = s.timebase * std.sampleRate * (deck.rate === 1 ? 1 : 1.5) * (1 + 6 * deck.unrest);
   const phase = (k: number) => 2 * Math.PI * uniform(seed, 0, 1000 + k);
 
   // Slow wander of the transport and faster vibration of the drum. Nothing in it repeats.
@@ -50,7 +51,7 @@ export function tapeMotion(std: Standard, s: TapeSettings, frame: number, genera
     const inField = ((l + SWITCH_LINES) % perField + perField) % perField;
     const field = Math.floor((l + SWITCH_LINES) / perField) % 2;
     const jump = (field === 0 ? 3.2 : -2.4) * Math.exp(-inField / 14);
-    lines[l * 2] = error * (slow + fast + 0.6 * rough + jump);
+    lines[l * 2] = error * (slow + fast + 0.6 * rough + jump) + (special ? searchError(std, deck, l, t) : 0);
     lines[l * 2 + 1] = 0.05 * gaussian((seed ^ 0x5bd1e995) >>> 0, frame, l) * (1 + s.wear);
   }
 
@@ -59,11 +60,17 @@ export function tapeMotion(std: Standard, s: TapeSettings, frame: number, genera
   const perLine = Math.ceil(total / std.lines / ENVELOPE_STEP);
   const period = total / std.lines;
   const drift = Math.sin(2 * Math.PI * 0.07 * (frame / std.frameRate) + phase(4));
-  if (s.tracking > 0) {
+  if (s.tracking > 0 || special) {
     // Tracking changes slowly down the field, once per line is enough.
     for (let i = 0; i < envelope.length; i += perLine) {
       const line = (i * ENVELOPE_STEP) / period;
-      envelope.fill(trackingLevel(s.tracking, ((line + SWITCH_LINES) % perField) / perField, drift), i, i + perLine);
+      const height = scanHeight(std, line);
+      let level = trackingLevel(s.tracking, height, drift);
+      if (special) {
+        const second = line + SWITCH_LINES >= perField && line + SWITCH_LINES < 2 * perField;
+        level *= headLevel(deck, headPosition(deck, height, second, frame / std.frameRate));
+      }
+      envelope.fill(level, i, i + perLine);
     }
   }
   const fade = (start: number, length: number, level: number) => {
@@ -80,6 +87,18 @@ export function tapeMotion(std: Standard, s: TapeSettings, frame: number, genera
     fade(at, (4 - 14 * Math.log(uniform(seed, frame, 12 + i * 3) + 1e-6)) * long * 1e-6 * std.sampleRate, 0.02);
   }
   return { lines, envelope };
+}
+
+/** Extra timing error in samples at other than normal speed. */
+function searchError(std: Standard, s: TapeSettings, line: number, seconds: number): number {
+  if (s.rate === 1) return 0;
+  const height = scanHeight(std, line);
+  // The head meets the tape at another speed, which the drum only makes up for on average.
+  const slope = 0.5e-6 * (height - 0.5) * Math.sign(s.rate - 1);
+  // In long play neighbouring tracks do not begin at the same point of a line, so every strip is offset.
+  const track = trackAt(headPosition(s, height, false, seconds));
+  const offset = s.speed === 'SP' ? 0 : 0.9e-6 * ((track / 2) % 2 === 0 ? -1 : 1);
+  return (slope + offset) * std.sampleRate;
 }
 
 /** Noise of the played-back carrier and of the colour signal, relative to the full level. */

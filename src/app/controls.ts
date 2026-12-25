@@ -2,6 +2,7 @@ import type { DisplaySettings } from '../gpu/chain';
 import type { ChainSettings } from '../gpu/params';
 import { DECODER_DEFAULTS, NO_IMPAIRMENT, noiseFromSnr } from '../signal/settings';
 import type { Standard } from '../signal/standards';
+import type { OsdSettings } from './osd';
 
 export type Value = number | string | boolean;
 export type Values = Record<string, Value>;
@@ -101,6 +102,23 @@ export const BLOCKS: readonly Block[] = [
     section: 'tape', id: 'doc', title: 'Dropout compensator', on: true, when: ['tape.on', true],
     help: 'Fills holes in the signal with the line before. Without it they flash as streaks.',
     controls: [],
+  },
+  {
+    section: 'tape', id: 'deck', title: 'Pause and search', when: ['tape.on', true],
+    help: 'For the VCR buttons below the picture. At any speed but the normal one the heads cross several tracks, which leaves bars of noise.',
+    controls: [
+      choice('heads', 'Video heads', '2', ['2', '2 heads'], ['4', '4 heads']),
+      choice('searchRate', 'Search speed', '7', ['3', '3×'], ['5', '5×'], ['7', '7×'], ['9', '9×']),
+    ],
+  },
+  {
+    section: 'tape', id: 'osd', title: 'On-screen display', on: false, when: ['tape.on', true],
+    help: 'The recorder writes PLAY, PAUSE, FF or REW and its counter into the picture signal. Noise of the tape does not touch it, everything after the tape does.',
+    controls: [
+      choice('osdShow', 'Content', 'both', ['both', 'Both'], ['status', 'Status'], ['counter', 'Counter']),
+      choice('osdHide', 'During playback', 'hide', ['hide', 'Hide after 5 s'], ['stay', 'Always visible']),
+      choice('osdColor', 'Colour', 'white', ['white', 'White'], ['green', 'Green']),
+    ],
   },
   {
     section: 'tape', id: 'tapeAudio', title: 'Sound track', when: ['tape.on', true],
@@ -276,6 +294,16 @@ export function defaults(): Values {
   return values;
 }
 
+export function toOsd(v: Values): OsdSettings | undefined {
+  if (v['tape.on'] !== true || v['osd.on'] !== true) return undefined;
+  return {
+    show: v.osdShow === 'status' || v.osdShow === 'counter' ? v.osdShow : 'both',
+    hide: v.osdHide !== 'stay',
+    color: v.osdColor === 'green' ? 'green' : 'white',
+    tapeSpeed: String(v.tapeSpeed),
+  };
+}
+
 export function toDisplay(v: Values): DisplaySettings {
   return {
     area: v.area === 'full' || v.area === 'cropped' ? v.area : 'picture',
@@ -323,6 +351,11 @@ export function toSettings(v: Values, std: Standard): ChainSettings {
       timebase: num('timebaseNs') * 1e-9,
       dropoutCompensation: on('doc'),
       audio: v.tapeSound === 'hifi' ? 'hifi' : 'linear',
+      heads: v.heads === '4' ? 4 : 2,
+      // Changed by the player while the recorder is operated.
+      rate: 1,
+      unrest: 0,
+      osd: false,
       seed: num('seed'),
     },
     channel: {
