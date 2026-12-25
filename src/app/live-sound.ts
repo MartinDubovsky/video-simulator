@@ -11,6 +11,14 @@ const BUFFER_SECONDS = 0.1;
 /** A larger distance between sound and picture than this is corrected by a jump. */
 const TOLERANCE_SECONDS = 0.12;
 
+/** What the sound follows. */
+export interface Media {
+  /** Seconds from the beginning. */
+  readonly position: number;
+  /** Silent while false. */
+  readonly moving: boolean;
+}
+
 /** Runs the sound along with the picture and plays it. */
 export class LiveSound {
   enabled = false;
@@ -21,12 +29,10 @@ export class LiveSound {
   private context: AudioContext | undefined;
   private node: AudioWorkletNode | undefined;
   private store: AudioStore | undefined;
-  private video: HTMLVideoElement | undefined;
+  private media: Media | undefined;
   private pipeline: SoundPipeline | undefined;
   private position = 0;
   private buffered = BUFFER_SECONDS;
-  /** Phases of frames that the GPU is working on, to learn from. */
-  private sent = new Map<number, Float32Array>();
   private learning = false;
 
   /** Has to be called from a tap or a click at least once. */
@@ -44,10 +50,10 @@ export class LiveSound {
     if (this.context.state !== 'running') await this.context.resume();
   }
 
-  setMedia(store: AudioStore | undefined, video: HTMLVideoElement | undefined): void {
+  setMedia(store: AudioStore | undefined, media: Media | undefined): void {
     this.store = store;
-    this.video = video;
-    this.position = video?.currentTime ?? 0;
+    this.media = media;
+    this.position = media?.position ?? 0;
     this.node?.port.postMessage('clear');
   }
 
@@ -60,16 +66,15 @@ export class LiveSound {
     if (!this.enabled || !node) return undefined;
     if (this.pipeline?.std !== std) {
       this.pipeline = new SoundPipeline(std);
-      this.sent.clear();
     }
     const length = blockLength(std, frame);
     let source: Float32Array;
-    if (this.video) {
+    if (this.media) {
       const latency = this.buffered + (this.context!.outputLatency || 0.02) - 1 / std.frameRate;
-      const wanted = this.video.currentTime + latency;
+      const wanted = this.media.position + latency;
       if (Math.abs(this.position - wanted) > TOLERANCE_SECONDS) this.position = wanted;
       // Decoding the sound of a searched tape would only cost time.
-      const silent = isMuted(settings) && !this.original;
+      const silent = !this.media.moving || (isMuted(settings) && !this.original);
       if (!silent) void this.store?.prepare(this.position);
       source = (!silent && this.store?.read(this.position, length)) || new Float32Array(length);
     } else {
@@ -79,15 +84,12 @@ export class LiveSound {
     const { taped, phase } = this.pipeline.send(source, settings);
     if (!phase) this.pipeline.forgetChannel();
     const heard = phase ? this.pipeline.hear(phase, frame, length) : taped;
-    if (phase) this.sent.set(frame, phase);
-    for (const old of this.sent.keys()) if (old < frame - 8 || old > frame) this.sent.delete(old);
     node.port.postMessage(this.original ? source : heard);
     return phase;
   }
 
-  /** Called when the GPU has received the work for a frame: learns what the channel did to the sound. */
-  finish(chain: Chain, frame: number): void {
-    const phase = this.sent.get(frame);
+  /** Called when the GPU has received the work for a frame with this phase: learns what the channel did to it. */
+  finish(chain: Chain, frame: number, phase: Float32Array | undefined): void {
     const { pipeline } = this;
     if (!phase || !pipeline || this.learning) return;
     this.learning = true;

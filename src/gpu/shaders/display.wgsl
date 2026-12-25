@@ -1,6 +1,6 @@
 // Layout matches `packView` in chain.ts.
 struct View {
-  // 0 = both fields woven, 1 = first field, 2 = second field, 3 = original picture
+  // 0 = both fields woven, 1 = first field, 2 = second field, 3 and 4 = original picture of either field
   mode: u32,
   // 0 = no scanlines, 1 = steady, 2 = interlaced
   scan: u32,
@@ -102,7 +102,7 @@ fn beam(x: f32, y: f32, second: bool) -> vec3f {
 fn display(in: VertexOut) -> @location(0) vec4f {
   let x = mix(view.x0, view.x1, in.uv.x);
   let y = mix(view.row0, view.row1, in.uv.y);
-  if (view.mode == 3u) {
+  if (view.mode >= 3u) {
     let uv = vec2f(x, y / f32(p.rows));
     let c = textureSampleLevel(original, originalSampler, uv, 0).rgb;
     return vec4f(select(vec3f(0), c, all(uv >= vec2f(0)) && all(uv < vec2f(1))), 1);

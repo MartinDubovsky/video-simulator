@@ -9,6 +9,8 @@ struct Fit {
   // Rows by which the picture is moved down.
   shift: f32,
   rows: f32,
+  // Quarter turns clockwise that make the video upright.
+  turns: u32,
 }
 
 @group(0) @binding(0) var<uniform> fit: Fit;
@@ -23,6 +25,16 @@ fn corner(@builtin(vertex_index) i: u32) -> VertexOut {
   return VertexOut(vec4f(xy.x * 2 - 1, 1 - xy.y * 2, 0, 1), xy);
 }
 
+// Place in the stored image for a place in the upright one.
+fn stored(at: vec2f) -> vec2f {
+  switch fit.turns {
+    case 1u: { return vec2f(at.y, 1 - at.x); }
+    case 2u: { return 1 - at; }
+    case 3u: { return vec2f(1 - at.y, at.x); }
+    default: { return at; }
+  }
+}
+
 @fragment
 fn takePicture(in: VertexOut) -> @location(0) vec4f {
   let place = (in.uv - vec2f(0, fit.shift / fit.rows) - fit.goal.xy) / fit.goal.zw;
@@ -31,7 +43,7 @@ fn takePicture(in: VertexOut) -> @location(0) vec4f {
   for (var y = 0.0; y < fit.taps.y; y += 1.0) {
     for (var x = 0.0; x < fit.taps.x; x += 1.0) {
       let inside = place + ((vec2f(x, y) + 0.5) / fit.taps - 0.5) * pixel;
-      sum += textureSampleBaseClampToEdge(video, videoSampler, fit.source.xy + clamp(inside, vec2f(0), vec2f(1)) * fit.source.zw).rgb;
+      sum += textureSampleBaseClampToEdge(video, videoSampler, stored(fit.source.xy + clamp(inside, vec2f(0), vec2f(1)) * fit.source.zw)).rgb;
     }
   }
   let visible = all(place >= vec2f(0)) && all(place < vec2f(1));

@@ -20,8 +20,8 @@ export const HELP: Record<string, HelpEntry> = {
   },
   motion: {
     signal: 'Pictures before the encoder',
-    how: 'A frame consists of two fields with every other line. Film cuts both from one picture. Video takes a new picture for the second field, 20 ms (PAL) or 17 ms (NTSC) later.',
-    see: 'With interlaced scanlines, moving edges look smoother in Video.',
+    how: 'A frame consists of two fields with every other line. Film cuts both from one picture. Video takes a new picture for the second field, 20 ms (PAL) or 17 ms (NTSC) later, as TV cameras do. A tube shows every field equally long. Most screens refresh 60 times a second, so with Match screen PAL also runs at 60 fields a second in the preview; the video and the sound keep their speed.',
+    see: 'Movement is twice as smooth in Video. With Exact on a 60 Hz screen, PAL stutters ten times a second.',
   },
   chroma: {
     signal: 'Colour difference signals: U and V in PAL, I and Q in NTSC',

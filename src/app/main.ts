@@ -63,7 +63,9 @@ const standard = (): Standard => (values.std === 'NTSC' ? NTSC : PAL);
 const options = (): PlayerOptions => ({
   std: standard(),
   settings: toSettings(values, standard()),
-  motion: values.motion === 'video' ? 'video' : 'film',
+  // Nothing moves in a photo or a pattern, so one picture per frame is enough.
+  motion: values.motion === 'video' && source?.video ? 'video' : 'film',
+  follow: values.pace !== 'exact',
   fit: values.fit === 'letterbox' ? 'letterbox' : 'crop',
   display: toDisplay(values),
   osd: toOsd(values),
@@ -85,9 +87,10 @@ function setSource(next: Source, name?: PatternName, file?: File, store?: AudioS
   pattern = name;
   videoFile = file;
   audio = store;
+  deck.load(next.video, next.feed);
   player?.setSource(next);
-  deck.load(next.video);
-  sound.setMedia(store, next.video);
+  player?.update(options());
+  sound.setMedia(store, next.video && deck);
   previous?.dispose();
   oldAudio?.dispose();
   document.querySelectorAll<HTMLButtonElement>('[data-pattern]').forEach((b) =>
@@ -665,7 +668,11 @@ setInterval(() => {
 
 /** One line about the video, which can be the slow part even if the simulation is fast. */
 function describeVideo(v: VideoStats): string {
-  const size = `Video ${v.width} × ${v.height}`;
+  const fileRate = source?.feed?.rate;
+  const size = `Video ${v.width} × ${v.height}${fileRate ? ` with ${fileRate.toFixed(0)} pictures/s` : ''}`;
+  if (v.own && v.used !== undefined) {
+    return `${size}: ${v.used.toFixed(0)} different pictures/s are used, decoded by the app, ${v.direct ? 'straight to the GPU' : 'through a canvas'}.`;
+  }
   const way = v.direct ? 'straight to the GPU' : 'through a canvas';
   if (v.delivered === undefined || v.used === undefined) return `${size}, ${way}.`;
   return `${size}: the browser delivers ${v.delivered.toFixed(0)} new pictures/s, ${v.used.toFixed(0)} are used, ${way}.`;
@@ -673,15 +680,16 @@ function describeVideo(v: VideoStats): string {
 
 get('copy-status').addEventListener('click', async () => {
   if (!player) return;
-  const { rate, wanted, frameMs, fast } = player.stats;
+  const { rate, wanted, frameMs, fast, screenRate } = player.stats;
   const v = player.meter.stats;
   const text = [
     `video-simulator status, ${new Date().toISOString()}`,
     navigator.userAgent,
     `Playing: ${player.playing}, recorder: ${deck.mode}, stages: ${activeStages(values).join(', ') || 'none'}`,
-    `${rate.toFixed(1)} of ${wanted.toFixed(0)} frames/s, ${frameMs.toFixed(1)} ms per frame${fast ? ', fast' : ''}`,
+    `${rate.toFixed(1)} of ${wanted.toFixed(1)} frames/s, ${frameMs.toFixed(1)} ms per frame${fast ? ', fast' : ''}`,
     v ? `${describeVideo(v)} ${v.takeMs.toFixed(1)} ms each.` : 'No video.',
-    `Screen ${innerWidth} × ${innerHeight} at ${devicePixelRatio}`,
+    `Screen ${innerWidth} × ${innerHeight} at ${devicePixelRatio}, ${screenRate.toFixed(1)} Hz`,
+    `${standard().name}, fields ${options().motion}, ${(wanted * 2).toFixed(1)} per second, scanlines ${options().display.scan}`,
   ].join('\n');
   const button = get('copy-status');
   try {

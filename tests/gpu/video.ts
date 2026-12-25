@@ -60,9 +60,10 @@ async function run(): Promise<Record<string, boolean> | undefined> {
   for (const [width, height] of [[1280, 720], [720, 1280]] as const) {
     const video = await drawnVideo(device, width, height);
     if (!video) return undefined;
+    const picture = { image: video, width, height, rotation: 0 };
     const source = { element: video, size: () => ({ width, height }), dispose() {} };
     for (const mode of ['crop', 'letterbox'] as const) {
-      chain.captureVideo('both', video, fitTo43(width, height, mode));
+      chain.captureVideo('both', picture, fitTo43(width, height, mode));
       const ctx = new OffscreenCanvas(SOURCE_WIDTH, rows).getContext('2d')!;
       drawFitted(ctx, source, mode);
       const expected = coarse(ctx.getImageData(0, 0, SOURCE_WIDTH, rows).data, SOURCE_WIDTH, rows);
@@ -73,18 +74,42 @@ async function run(): Promise<Record<string, boolean> | undefined> {
     }
     // A still tape shows the second field one row lower.
     const fit = fitTo43(width, height, 'crop');
-    chain.captureVideo(0, video, fit);
-    chain.captureVideo(1, video, fit, 1);
+    chain.captureVideo(0, picture, fit);
+    chain.captureVideo(1, picture, fit, 1);
     const [first, second] = [await chain.readPicture(0), await chain.readPicture(1)];
     results[`${width} × ${height}, still`] = [100, 300, 500].every((y) => close(row(first, y), row(second, y + 1)));
     // A search puts the picture together from strips of several moments.
-    chain.captureVideo({ slot: 0 }, video, fit);
-    chain.captureVideo({ slot: 2 }, video, fitTo43(width, height, 'letterbox'));
+    chain.captureVideo({ slot: 0 }, picture, fit);
+    chain.captureVideo({ slot: 2 }, picture, fitTo43(width, height, 'letterbox'));
     chain.compose([{ slot: 0, from: 0, to: 200 }, { slot: 2, from: 200, to: rows }]);
     const both = await chain.readPicture(1);
-    chain.captureVideo(0, video, fitTo43(width, height, 'letterbox'));
+    chain.captureVideo(0, picture, fitTo43(width, height, 'letterbox'));
     const other = await chain.readPicture(0);
     results[`${width} × ${height}, search`] = close(row(both, 199), row(first, 199)) && close(row(both, 200), row(other, 200));
+  }
+  // Phones store upright videos lying on their side, with a note to turn them.
+  for (const rotation of [90, 180, 270]) {
+    const [width, height] = rotation === 180 ? [640, 360] : [360, 640];
+    const upright = new OffscreenCanvas(width, height);
+    const ctx = upright.getContext('2d')!;
+    ctx.fillStyle = '#2060c0';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#e0c030';
+    ctx.fillRect(0, 0, width * 0.6, height * 0.45);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(width * 0.7, height * 0.5, width * 0.3, height * 0.2);
+    const lying = rotation === 180 ? new OffscreenCanvas(width, height) : new OffscreenCanvas(height, width);
+    const turn = lying.getContext('2d')!;
+    turn.translate(lying.width / 2, lying.height / 2);
+    turn.rotate((-rotation * Math.PI) / 180);
+    turn.drawImage(upright, -width / 2, -height / 2);
+    const image = new VideoFrame(lying, { timestamp: 0 });
+    chain.captureVideo(0, { image, width, height, rotation }, fitTo43(width, height, 'letterbox'));
+    image.close();
+    const flat = new OffscreenCanvas(SOURCE_WIDTH, rows).getContext('2d')!;
+    drawFitted(flat, { element: upright, size: () => ({ width, height }), dispose() {} }, 'letterbox');
+    const expected = coarse(flat.getImageData(0, 0, SOURCE_WIDTH, rows).data, SOURCE_WIDTH, rows);
+    results[`decoded picture turned by ${rotation}`] = samePicture(expected, coarse(await chain.readPicture(), SOURCE_WIDTH, rows)) === true;
   }
   if (errors.length > 0) throw new Error(errors[0]);
   return results;

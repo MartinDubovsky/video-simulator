@@ -9,6 +9,8 @@ export interface VideoStats {
   takeMs: number;
   /** Straight from the video, or through a canvas as a fallback. */
   direct: boolean;
+  /** Decoded by the app instead of the video element. */
+  own: boolean;
 }
 
 const WINDOW_MS = 2000;
@@ -20,6 +22,7 @@ const MAX_FAILURES = 10;
 export class VideoMeter {
   direct = true;
   private failures = 0;
+  private own = false;
   private video: HTMLVideoElement | undefined;
   private delivered: number[] = [];
   private used: number[] = [];
@@ -30,11 +33,11 @@ export class VideoMeter {
 
   /**
    * Notes whether the GPU got a picture directly. Right after loading or seeking a video there may be
-   * none for a moment, so only repeated failures end the direct way.
+   * none for a moment, so false only comes after repeated failures: then this way does not work.
    */
-  tried(ok: boolean): void {
+  tried(ok: boolean): boolean {
     this.failures = ok ? 0 : this.failures + 1;
-    if (this.failures >= MAX_FAILURES) this.direct = false;
+    return this.failures < MAX_FAILURES;
   }
 
   watch(video: HTMLVideoElement | undefined): void {
@@ -44,6 +47,7 @@ export class VideoMeter {
     this.direct = true;
     this.delivered = [];
     this.used = [];
+    this.own = false;
     // Asking for every picture also keeps browsers from slowing down a video that is not visible.
     const next = () => {
       if (this.video !== video || !video?.requestVideoFrameCallback) return;
@@ -56,11 +60,18 @@ export class VideoMeter {
     next();
   }
 
-  /** Call when the signal chain has taken over a picture. */
-  taken(ms: number): void {
+  /** Another way is used now and starts without failures. */
+  again(): void {
+    this.failures = 0;
+  }
+
+  /** Call when the signal chain has taken over a picture. `time` tells pictures of the own decoder apart. */
+  taken(ms: number, time?: number): void {
     this.takeMs += (ms - this.takeMs) * 0.1;
-    if (this.count !== this.lastUsed) {
-      this.lastUsed = this.count;
+    this.own = time !== undefined;
+    const mark = time ?? this.count;
+    if (mark !== this.lastUsed) {
+      this.lastUsed = mark;
       this.used.push(performance.now());
     }
   }
@@ -77,9 +88,10 @@ export class VideoMeter {
       width: video.videoWidth,
       height: video.videoHeight,
       delivered: known ? rate(this.delivered) : undefined,
-      used: known ? rate(this.used) : undefined,
+      used: known || this.own ? rate(this.used) : undefined,
       takeMs: this.takeMs,
       direct: this.direct,
+      own: this.own,
     };
   }
 }
