@@ -7,10 +7,17 @@ export const HISTORY_SLOTS = 4;
 export class SearchHistory {
   private entries: { slot: number; at: number }[] = [];
 
-  /** Slot for the picture of this moment. The oldest one is used again. */
-  add(now: number): number {
-    const slot = this.entries.length < HISTORY_SLOTS ? this.entries.length : this.entries.shift()!.slot;
-    this.entries.push({ slot, at: now });
+  constructor(private readonly slots = HISTORY_SLOTS) {}
+
+  /** Slot for the picture of this moment. The one that is furthest in the past is used again. */
+  add(at: number): number {
+    let slot = this.entries.length;
+    if (slot >= this.slots) {
+      const oldest = this.entries.reduce((a, b) => (b.at < a.at ? b : a));
+      this.entries.splice(this.entries.indexOf(oldest), 1);
+      slot = oldest.slot;
+    }
+    this.entries.push({ slot, at });
     return slot;
   }
 

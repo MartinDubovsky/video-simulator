@@ -9,7 +9,7 @@ What happens to a video, sample by sample:
 1. **Encoder:** the picture becomes a PAL or NTSC composite signal.
 2. **VHS (optional):** brightness is recorded as FM, colour on a low carrier. Wear, tracking, time-base errors, dropouts, tape speeds and up to five copies. Pause and picture search with noise bars, and the recorder's on-screen display.
 3. **Impairments:** noise, bandwidth, reflection, interference, hum, phase error, level, sync clipping, jitter.
-4. **TV channel (optional):** AM vision and FM sound on one antenna, with reflections, noise, a tuner and a detector. A fault hits picture and sound together.
+4. **TV channel (optional):** AM vision and FM sound (stereo as A2 or BTSC) on one antenna, with reflections, noise, a tuner and a detector. A fault hits picture and sound together.
 5. **Decoder:** its own sync, colour reference and separation. Tearing, rolling, dot crawl and false colour arise by themselves.
 6. **Display:** cropped like a TV or the full signal with blanking and sync, with CRT scanlines.
 

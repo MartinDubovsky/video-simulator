@@ -12,6 +12,7 @@ const TURN = 6.283185307;
 const SOUND_STEP = 32u;
 
 fn soundTurns(n: u32) -> f32 { return f32((p.soundStep * n + p.soundStart) >> 8u) / 16777216.0; }
+fn secondTurns(n: u32) -> f32 { return f32((p.secondStep * n + p.secondStart) >> 8u) / 16777216.0; }
 
 var<workgroup> signalWindow: array<f32, WIDE_WINDOW>;
 var<workgroup> waveWindow: array<vec2f, WIDE_WINDOW>;
@@ -31,12 +32,19 @@ fn transmit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
   signalOut[n] = max(p.blankingCarrier - p.modulationDepth * v, 0.02);
 }
 
-// Both carriers together. Sound modulates the frequency of its own.
+// All carriers together. Sound modulates the frequency of its own, or of two for stereo in PAL.
 fn transmitted(n: u32) -> vec2f {
   let i = n / SOUND_STEP;
-  let turns = soundTurns(n) + mix(soundPhase[i], soundPhase[i + 1u], f32(n % SOUND_STEP) / f32(SOUND_STEP));
+  let share = f32(n % SOUND_STEP) / f32(SOUND_STEP);
+  let turns = soundTurns(n) + mix(soundPhase[i], soundPhase[i + 1u], share);
   let angle = TURN * fract(turns);
-  return vec2f(vision[n], 0) + p.soundLevel * vec2f(cos(angle), sin(angle));
+  var wave = vec2f(vision[n], 0) + p.soundLevel * vec2f(cos(angle), sin(angle));
+  if (p.secondLevel > 0) {
+    let k = SOUND_VALUES + i;
+    let second = TURN * fract(secondTurns(n) + mix(soundPhase[k], soundPhase[k + 1u], share));
+    wave += p.secondLevel * vec2f(cos(second), sin(second));
+  }
+  return wave;
 }
 
 // What reaches the antenna: the signal, one reflection and noise.
@@ -133,5 +141,20 @@ fn takeSound(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
   let angle = TURN * soundTurns(n);
   let sound = vec2f(tone.x * cos(angle) + tone.y * sin(angle), tone.y * cos(angle) - tone.x * sin(angle));
   let v = carrier / max(length(carrier), 1e-6);
-  waveOut[group.x * SOUND_GROUP + own] = vec2f(sound.x * v.x + sound.y * v.y, sound.y * v.x - sound.x * v.y);
+  let at = group.x * SOUND_GROUP + own;
+  waveOut[at] = vec2f(sound.x * v.x + sound.y * v.y, sound.y * v.x - sound.x * v.y);
+  if (p.secondLevel == 0) { return; }
+
+  let filterStart = CHANNEL_SECOND + u32(WIDE_MID);
+  var other = wide[filterStart].x * soundWindow[c];
+  for (var k = 1u; k <= u32(WIDE_MID); k++) {
+    let after = soundWindow[c + k];
+    let before = soundWindow[c - k];
+    let h = wide[filterStart + k];
+    let odd = after - before;
+    other += h.x * (after + before) + h.y * vec2f(-odd.y, odd.x);
+  }
+  let turned = TURN * secondTurns(n);
+  let right = vec2f(other.x * cos(turned) + other.y * sin(turned), other.y * cos(turned) - other.x * sin(turned));
+  waveOut[SOUND_VALUES + at] = vec2f(right.x * v.x + right.y * v.y, right.y * v.x - right.x * v.y);
 }

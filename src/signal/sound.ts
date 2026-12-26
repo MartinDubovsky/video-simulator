@@ -1,12 +1,24 @@
 import { framePhase, phaseStep } from './impair';
-import { gaussian } from './noise';
-import type { ChannelSettings, TapeSettings } from './settings';
+import { Compander } from './compander';
+import type { ChannelSettings } from './settings';
+import { SOUND_RATE } from './sound-rate';
 import type { Standard } from './standards';
-import { WANDER_RMS, WANDER_SPEED_RMS, wander } from './wander';
-import { soundCarrier } from './wide-filters';
+import { secondCarrier, soundCarrier } from './wide-filters';
 
-/** All sound is processed as mono at this rate. */
-export const SOUND_RATE = 48_000;
+export { SOUND_RATE };
+
+/** Left and right. */
+export type Stereo = readonly [left: Float32Array, right: Float32Array];
+/** One value list per sound carrier: phases in turns, or received real and imaginary parts. */
+export interface Carriers {
+  first: Float32Array;
+  /** Only PAL has a second one, and only for stereo. */
+  second?: Float32Array;
+}
+
+export const silence = (length: number): Stereo => [new Float32Array(length), new Float32Array(length)];
+export const middle = ([left, right]: Stereo): Float32Array => left.map((v, i) => (v + right[i]!) / 2);
+
 /** The GPU delivers one value of the sound carrier for this many samples. */
 export const SOUND_STEP = 32;
 
@@ -24,42 +36,63 @@ export const soundCount = (std: Standard, frame: number): number =>
   Math.ceil((std.samplesPerFrame - soundOffset(std, frame)) / SOUND_STEP);
 
 /** Phase of the unmodulated sound carrier, in the integer form used by the GPU. */
-export function soundPhaseStep(std: Standard, s: ChannelSettings, frame: number): { step: number; start: number } {
-  const step = phaseStep(soundCarrier(std, s), std);
+export function soundPhaseStep(std: Standard, s: ChannelSettings, frame: number, second = false): { step: number; start: number } {
+  const step = phaseStep(second ? secondCarrier(std, s) : soundCarrier(std, s), std);
   return { step, start: framePhase(step, std, frame) };
 }
 
-/** Turns audio into the phase of a frequency-modulated carrier. */
-export class SoundTransmitter {
-  private phase = 0;
-  private last = 0;
-  private before = 0;
-  constructor(private readonly std: Standard) {}
+/** Sound carrier values per second. */
+const stepRate = (std: Standard): number => std.sampleRate / SOUND_STEP;
+const lineRate = (std: Standard): number => std.lines * std.frameRate;
 
-  /** Phase in turns at every 32nd sample of the frame, and one step beyond its end. */
-  modulate(audio: Float32Array): Float32Array {
-    const { std } = this;
-    // Pre-emphasis: a boost of high tones that the receiver takes back together with the noise.
+/**
+ * American stereo (BTSC): the sum of both sides is sent as before, so old sets hear it. The difference
+ * lies above it on a suppressed carrier at twice the line frequency. A pilot tone at the line frequency
+ * tells the receiver that it is there, and with which phase. Levels are relative to the sum.
+ */
+const PILOT_NTSC = 0.2;
+const DIFFERENCE = 2;
+/**
+ * European stereo (A2): a second, weaker carrier only for the right side. The first one keeps the sum. The
+ * second also has a pilot tone at 3.5 times the line frequency, whose strength swings 117.5 times a second.
+ */
+const PILOT_PAL = 0.05;
+const PILOT_PAL_LINES = 3.5;
+
+/** Pre-emphasis: a boost of high tones that the receiver takes back together with the noise. */
+class Emphasis {
+  private before = 0;
+  private last = 0;
+  constructor(private readonly std: Standard) {}
+  /** The result begins with the last value of the block before. */
+  apply(audio: Float32Array): Float32Array {
     const x = new Float32Array(audio.length + 1);
     x[0] = this.last;
-    const tau = emphasisTime(std) * SOUND_RATE;
+    const tau = emphasisTime(this.std) * SOUND_RATE;
     for (let i = 0; i < audio.length; i++) {
       const v = audio[i]!;
-      const boosted = v + tau * (v - this.before);
+      x[i + 1] = Math.max(-1.2, Math.min(1.2, v + tau * (v - this.before)));
       this.before = v;
-      x[i + 1] = Math.max(-1.2, Math.min(1.2, boosted));
     }
     this.last = x[audio.length]!;
+    return x;
+  }
+}
 
+/** Phase of one carrier, continuous from frame to frame. */
+class Modulator {
+  private phase = 0;
+  constructor(private readonly std: Standard) {}
+  /** `value` gives the frequency in units of the full deviation, in the middle of every step. */
+  run(value: (step: number) => number): Float32Array {
+    const { std } = this;
     const steps = std.samplesPerFrame / SOUND_STEP;
     const out = new Float32Array(Math.ceil(steps) + 2);
-    const swing = (deviation(std) * SOUND_STEP) / std.sampleRate;
+    const swing = deviation(std) / stepRate(std);
     let phase = this.phase;
     for (let i = 0; i < out.length; i++) {
       out[i] = phase;
-      const at = Math.min((i / steps) * audio.length, audio.length);
-      const k = Math.min(Math.floor(at), audio.length - 1);
-      phase += swing * (x[k]! + (x[k + 1]! - x[k]!) * (at - k));
+      phase += swing * value(i + 0.5);
     }
     // The frame ends between two steps.
     const whole = Math.floor(steps);
@@ -69,62 +102,146 @@ export class SoundTransmitter {
   }
 }
 
-/** Half length of the resampling filter, in output samples. */
-const REACH = 6;
+/** Turns audio into the phases of the frequency-modulated sound carriers. */
+export class SoundTransmitter {
+  private readonly main: Emphasis;
+  private readonly right: Emphasis;
+  private readonly first: Modulator;
+  private readonly second: Modulator;
+  private readonly compander = new Compander();
+  private difference = 0;
+  private frames = 0;
+
+  constructor(private readonly std: Standard) {
+    this.main = new Emphasis(std);
+    this.right = new Emphasis(std);
+    this.first = new Modulator(std);
+    this.second = new Modulator(std);
+  }
+
+  /** Phases in turns at every 32nd sample of the frame, and one step beyond its end. */
+  modulate(audio: Stereo, stereo = false): Carriers {
+    const { std } = this;
+    const { length } = audio[0];
+    const steps = std.samplesPerFrame / SOUND_STEP;
+    const read = (x: Float32Array) => (step: number) => {
+      const at = Math.min((step / steps) * length, length);
+      const k = Math.min(Math.floor(at), length - 1);
+      return x[k]! + (x[k + 1]! - x[k]!) * (at - k);
+    };
+    const sum = read(this.main.apply(middle(audio)));
+    const frame = this.frames++;
+    if (!stereo) return { first: this.first.run(sum) };
+    if (std.name === 'PAL') {
+      const right = read(this.right.apply(audio[1]));
+      const turn = (2 * Math.PI) / stepRate(std);
+      const pilot = turn * PILOT_PAL_LINES * lineRate(std);
+      const mark = (turn * lineRate(std)) / 133;
+      const begin = (frame % 266) * steps;
+      return {
+        first: this.first.run(sum),
+        second: this.second.run((i) =>
+          right(i) + PILOT_PAL * (1 + 0.5 * Math.sin(mark * (begin + i))) * Math.sin(pilot * (begin + i))),
+      };
+    }
+    const x = new Float32Array(length + 1);
+    x[0] = this.difference;
+    for (let i = 0; i < length; i++) x[i + 1] = this.compander.compress((audio[0][i]! - audio[1][i]!) / 2);
+    this.difference = x[length]!;
+    const difference = read(x);
+    // A frame has a whole number of lines, so the pilot begins every frame with the same phase.
+    const pilot = (2 * Math.PI * lineRate(std)) / stepRate(std);
+    return {
+      first: this.first.run((i) =>
+        sum(i) + PILOT_NTSC * Math.sin(pilot * i) + DIFFERENCE * difference(i) * Math.sin(2 * pilot * i)),
+    };
+  }
+}
+
 /** Carrier values next to a frame boundary that are bridged, because filters wrap around there. */
 const SEAM = 7;
 /** Steps of the tabulated filter between two carrier values. */
 const FINE = 64;
 
-/** FM receiver: discriminator, de-emphasis and conversion to the audio rate. */
-export class SoundReceiver {
-  private readonly rate: number;
+/** Half length of the filter below, and how many values it leaves unreliable after a frame boundary. */
+const SPLIT = 5;
+const SPLIT_SEAM = SEAM + 2 * SPLIT;
+
+/** Separates two neighbouring carriers better than the short filter on the GPU can: passes 110 kHz to both sides. */
+class CarrierFilter {
+  private history = new Float32Array(4 * SPLIT);
+  private readonly taps: number[];
+  constructor(std: Standard) {
+    const cutoff = 125_000 / stepRate(std);
+    const taps = Array.from({ length: SPLIT + 1 }, (_, k) =>
+      (k === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * k) / (Math.PI * k)) * (0.54 + 0.46 * Math.cos((Math.PI * k) / (SPLIT + 1))));
+    const sum = taps.reduce((a, v, k) => a + (k ? 2 : 1) * v, 0);
+    this.taps = taps.map((v) => v / sum);
+  }
+  /** Delays by `SPLIT` values. */
+  run(wave: Float32Array): Float32Array {
+    const { history, taps } = this;
+    const x = new Float32Array(history.length + wave.length);
+    x.set(history);
+    x.set(wave, history.length);
+    const out = new Float32Array(wave.length);
+    for (let i = 0; i < out.length; i++) {
+      const c = i + 2 * SPLIT;
+      let sum = taps[0]! * x[c]!;
+      for (let k = 1; k <= SPLIT; k++) sum += taps[k]! * (x[c - 2 * k]! + x[c + 2 * k]!);
+      out[i] = sum;
+    }
+    this.history = x.slice(x.length - history.length);
+    return out;
+  }
+}
+
+/** Frequency of a received carrier in units of the full deviation. */
+class Discriminator {
   private lastI = 1;
   private lastQ = 0;
+  constructor(private readonly std: Standard) {}
+  run(wave: Float32Array): Float32Array {
+    const scale = stepRate(this.std) / (2 * Math.PI * deviation(this.std));
+    const out = new Float32Array(wave.length / 2);
+    for (let i = 0; i < out.length; i++) {
+      const re = wave[i * 2]!;
+      const im = wave[i * 2 + 1]!;
+      out[i] = Math.atan2(im * this.lastI - re * this.lastQ, re * this.lastI + im * this.lastQ) * scale;
+      this.lastI = re;
+      this.lastQ = im;
+    }
+    return out;
+  }
+}
+
+/** Low-pass at 15 kHz and conversion to the audio rate in one step. */
+class Resampler {
   private history: Float32Array;
-  private lowpass = 0;
-  /** Low-pass at 15 kHz, tabulated finely because its position falls anywhere between two values. */
+  /** Tabulated finely because its position falls anywhere between two values. */
   private readonly kernel: Float32Array;
   private readonly reach: number;
 
-  constructor(private readonly std: Standard) {
-    this.rate = std.sampleRate / SOUND_STEP;
-    this.reach = (REACH * this.rate) / SOUND_RATE;
-    const cutoff = 15_000 / this.rate;
+  /** `half` is half the length of the filter in audio samples. */
+  constructor(std: Standard, half: number) {
+    const rate = stepRate(std);
+    this.reach = (half * rate) / SOUND_RATE;
+    const cutoff = 15_000 / rate;
     this.kernel = Float32Array.from({ length: Math.ceil(this.reach * FINE) + 2 }, (_, i) => {
       const d = i / FINE;
       const sinc = d === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * d) / (Math.PI * d);
       return d >= this.reach ? 0 : sinc * (0.5 + 0.5 * Math.cos((Math.PI * d) / this.reach));
     });
-    this.history = new Float32Array(Math.ceil((2 * REACH * this.rate) / SOUND_RATE) + 2);
+    this.history = new Float32Array(Math.ceil((2 * half * rate) / SOUND_RATE) + 2);
   }
 
-  /** `wave` holds pairs of real and imaginary parts. Returns `length` audio samples. */
-  demodulate(wave: Float32Array, length: number): Float32Array {
-    const count = wave.length / 2;
-    const { history } = this;
+  run(input: Float32Array, length: number): Float32Array {
+    const { history, reach, kernel } = this;
+    const count = input.length;
     const x = new Float32Array(history.length + count);
     x.set(history);
-    const base = history.length;
-    const scale = this.rate / (2 * Math.PI * deviation(this.std));
-    for (let i = 0; i < count; i++) {
-      const re = wave[i * 2]!;
-      const im = wave[i * 2 + 1]!;
-      x[base + i] = Math.atan2(im * this.lastI - re * this.lastQ, re * this.lastI + im * this.lastQ) * scale;
-      this.lastI = re;
-      this.lastQ = im;
-    }
-    // Both ends of a frame are unreliable: hold them until good values follow.
-    const tail = x[x.length - SEAM - 1]!;
-    for (let i = x.length - SEAM; i < x.length; i++) x[i] = tail;
-    const from = x[base - 1]!;
-    const to = x[base + SEAM]!;
-    for (let i = 0; i < SEAM; i++) x[base + i] = from + ((to - from) * (i + 1)) / (SEAM + 1);
-
-    // Low-pass and resampling in one step.
-    const { reach, kernel } = this;
+    x.set(input, history.length);
     const out = new Float32Array(length);
-    const blend = 1 - Math.exp(-1 / (emphasisTime(this.std) * SOUND_RATE));
     for (let i = 0; i < length; i++) {
       const at = reach + (i * count) / length;
       let sum = 0, weight = 0;
@@ -133,117 +250,154 @@ export class SoundReceiver {
         sum += w * x[k]!;
         weight += w;
       }
-      this.lowpass += blend * (sum / weight - this.lowpass);
-      out[i] = this.lowpass;
+      out[i] = sum / weight;
     }
     this.history = x.slice(x.length - history.length);
     return out;
   }
 }
 
-/** Second-order low-pass or high-pass filter. */
-class Biquad {
-  private x1 = 0; private x2 = 0; private y1 = 0; private y2 = 0;
-  private readonly b0: number; private readonly b1: number; private readonly a1: number; private readonly a2: number;
-  constructor(hz: number, high = false, q = Math.SQRT1_2) {
-    const w = (2 * Math.PI * Math.min(hz, SOUND_RATE * 0.45)) / SOUND_RATE;
-    const alpha = Math.sin(w) / (2 * q);
-    const c = Math.cos(w);
-    const a0 = 1 + alpha;
-    this.b0 = (high ? 1 + c : 1 - c) / 2 / a0;
-    this.b1 = (high ? -(1 + c) : 1 - c) / a0;
-    this.a1 = (-2 * c) / a0;
-    this.a2 = (1 - alpha) / a0;
-  }
-  next(x: number): number {
-    const y = this.b0 * (x + this.x2) + this.b1 * this.x1 - this.a1 * this.y1 - this.a2 * this.y2;
-    this.x2 = this.x1; this.x1 = x; this.y2 = this.y1; this.y1 = y;
-    return y;
-  }
+/** Both ends of a frame are unreliable: straight lines replace them. Returns the last good value. */
+function bridge(x: Float32Array, from: number, head = SEAM): number {
+  const n = x.length;
+  const tail = x[n - SEAM - 1]!;
+  x.fill(tail, n - SEAM);
+  const to = x[head]!;
+  for (let i = 0; i < head; i++) x[i] = from + ((to - from) * (i + 1)) / (head + 1);
+  return tail;
 }
 
-const LINEAR_HZ = { SP: 10_000, LP: 7_000, EP: 4_800 } as const;
-const LINE_LENGTH = 16_384;
-/** The tape speed is recalculated after this many samples. */
-const SPEED_STEP = 32;
+/** Strength and phase of one frequency. `turn` is its angle per value. */
+function measure(x: Float32Array, turn: number, from = SEAM, to = x.length - SEAM): { size: number; angle: number } {
+  // Whole periods only, or the rest would count as well.
+  const length = Math.floor(Math.round(((to - from) * turn) / (2 * Math.PI) - 0.5) * ((2 * Math.PI) / turn));
+  let s = 0, c = 0;
+  // Turning a pointer step by step is much faster than a sine for every value.
+  const [stepRe, stepIm] = [Math.cos(turn), Math.sin(turn)];
+  let re = Math.cos(turn * from), im = Math.sin(turn * from);
+  for (let i = from; i < from + length; i++) {
+    s += x[i]! * im;
+    c += x[i]! * re;
+    const next = re * stepRe - im * stepIm;
+    im = re * stepIm + im * stepRe;
+    re = next;
+  }
+  return { size: (2 * Math.hypot(s, c)) / length, angle: Math.atan2(c, s) };
+}
 
-/** Wow and flutter: random changes of tape speed, spread over slow and fast ones. */
-const SPEED_CHANGES = [
-  { rate: 0.5, weight: 1 }, { rate: 1.7, weight: 0.8 }, { rate: 4.7, weight: 0.55 },
-  { rate: 11, weight: 0.35 }, { rate: 27, weight: 0.2 },
-] as const;
-const SPEED_WEIGHT = Math.hypot(...SPEED_CHANGES.map((c) => c.weight));
+/** FM receiver: takes the sound off the carriers and separates the sides if there is a pilot tone. */
+export class SoundReceiver {
+  /** Whether both sides are separated at the moment. */
+  stereo = false;
+  /** Slides from 0 (the same on both sides) to 1, so that a change does not click. */
+  private width = 0;
+  private readonly firstFilter: CarrierFilter;
+  private readonly secondFilter: CarrierFilter;
+  private readonly first: Discriminator;
+  private readonly second: Discriminator;
+  private readonly main: Resampler;
+  private readonly side: Resampler;
+  private readonly compander = new Compander();
+  private lowMain = 0;
+  private lowSide = 0;
+  private lastMain = 0;
+  private lastSide = 0;
+  private quality = 0;
+  private noise = 0;
+  private frame = 0;
 
-/** Typical deviation of the tape speed, 0.001 = 0.1 %. A good recorder reaches that, a worn one many times more. */
-export const speedError = (s: TapeSettings): number => s.timebase * 7000 + s.wear * 0.0015;
-
-/** Sound of one VHS generation: a narrow linear track, or Hi-Fi written by the rotating heads. */
-class TapeTrack {
-  private readonly low: Biquad;
-  private readonly low2: Biquad;
-  private readonly high = new Biquad(70, true);
-  private readonly hiss = new Biquad(900, true);
-  private readonly delay = new Float32Array(LINE_LENGTH);
-  private n = 0;
-  private lag = 0;
-  private lagStep = 0;
-  private readonly lagAt: (seconds: number) => number;
-
-  constructor(private readonly s: TapeSettings, private readonly generation: number) {
-    // A change of speed moves the position on the tape: the slower the change, the further.
-    const parts = SPEED_CHANGES.map(({ rate, weight }, k) => ({
-      movement: wander((s.seed * 211 + generation) * 16 + k, rate),
-      size: ((speedError(s) * weight) / SPEED_WEIGHT) * (SOUND_RATE / (WANDER_SPEED_RMS * rate)),
-    }));
-    // Quiet and restless stretches alternate.
-    const mood = wander((s.seed * 211 + generation) * 16 + 15, 0.15);
-    const center = 8 + 4.5 * WANDER_RMS * Math.hypot(...parts.map((p) => p.size));
-    this.lagAt = (seconds) => {
-      const strength = 0.6 + 0.8 * Math.abs(mood(seconds));
-      const lag = center + strength * parts.reduce((sum, p) => sum + p.size * p.movement(seconds), 0);
-      return Math.min(Math.max(lag, 2), LINE_LENGTH - 4);
-    };
-    this.lag = this.lagAt(0);
-    this.low = new Biquad(LINEAR_HZ[s.speed], false, 0.54);
-    this.low2 = new Biquad(LINEAR_HZ[s.speed], false, 1.31);
+  constructor(private readonly std: Standard) {
+    this.firstFilter = new CarrierFilter(std);
+    this.secondFilter = new CarrierFilter(std);
+    this.first = new Discriminator(std);
+    this.second = new Discriminator(std);
+    // The American difference signal begins right above the sum and needs a steeper filter.
+    const half = std.name === 'PAL' ? 6 : 12;
+    this.main = new Resampler(std, half);
+    this.side = new Resampler(std, half);
   }
 
-  process(audio: Float32Array, std: Standard): Float32Array {
-    const { s } = this;
-    const seed = s.seed * 211 + this.generation;
-    const hifi = s.audio === 'hifi';
-    const slower = { SP: 1, LP: 1.6, EP: 2.4 }[s.speed];
-    const fieldRate = std.frameRate * 2;
-    return audio.map((x) => {
-      const n = this.n++;
-      const t = n / SOUND_RATE;
-      if (hifi) {
-        // The sound changes heads with the picture; poor tracking makes every change audible.
-        const sinceSwitch = (t * fieldRate) % 1;
-        const loss = Math.max(0, s.tracking * 1.6 - 0.35) + s.wear * 0.05;
-        const tick = sinceSwitch < 0.02 + 0.3 * Math.max(0, s.tracking - 0.3) ? loss : 0;
-        return x * (1 - Math.min(1, tick)) + gaussian(seed, 0, n) * (0.0004 + 0.4 * tick);
+  /** The carriers hold pairs of real and imaginary parts. Returns `length` audio samples. */
+  demodulate(waves: Carriers, length: number): Stereo {
+    const x = this.first.run(waves.second ? this.firstFilter.run(waves.first) : waves.first);
+    const pal = this.std.name === 'PAL';
+    const turn = (2 * Math.PI * lineRate(this.std)) / stepRate(this.std);
+    let side: Float32Array | undefined;
+    if (pal) {
+      if (waves.second) {
+        side = this.second.run(this.secondFilter.run(waves.second));
+        this.judge(measure(side, turn * PILOT_PAL_LINES).size / PILOT_PAL, side, [2.6, 2.9, 4.1, 4.4]);
+        this.lastSide = bridge(side, this.lastSide, SPLIT_SEAM);
+      } else {
+        this.judge(0, x, []);
       }
-      // Uneven tape speed changes the pitch: wow is slow, flutter fast.
-      this.delay[n % LINE_LENGTH] = x;
-      if (n % SPEED_STEP === 0) this.lagStep = (this.lagAt((n + SPEED_STEP) / SOUND_RATE) - this.lag) / SPEED_STEP;
-      this.lag += this.lagStep;
-      const at = n - this.lag;
-      const k = Math.floor(at);
-      const read = (i: number) => this.delay[((i % LINE_LENGTH) + LINE_LENGTH) % LINE_LENGTH]!;
-      const moved = read(k) + (read(k + 1) - read(k)) * (at - k);
-      const noise = this.hiss.next(gaussian(seed, 0, n)) * (0.003 + 0.012 * s.wear) * slower;
-      return this.high.next(this.low2.next(this.low.next(Math.tanh(moved * 1.1) / 1.1 + noise)));
-    });
+      this.lastMain = bridge(x, this.lastMain, waves.second ? SPLIT_SEAM : SEAM);
+    } else {
+      const pilot = measure(x, turn);
+      this.judge(pilot.size / PILOT_NTSC, x, [3.3, 3.45, 3.6, 3.75]);
+      if (pilot.size > PILOT_NTSC * 0.3) side = this.split(x, turn, pilot);
+      else this.lastMain = bridge(x, this.lastMain);
+    }
+
+    const sum = this.main.run(x, length);
+    const other = this.side.run(side ?? new Float32Array(x.length), length);
+    const blend = 1 - Math.exp(-1 / (emphasisTime(this.std) * SOUND_RATE));
+    const left = new Float32Array(length);
+    const right = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+      this.lowMain += blend * (sum[i]! - this.lowMain);
+      const m = this.lowMain;
+      let d: number;
+      if (pal) {
+        this.lowSide += blend * (other[i]! - this.lowSide);
+        d = m - this.lowSide;
+      } else {
+        d = this.compander.expand(other[i]! / DIFFERENCE);
+      }
+      this.width += ((this.stereo ? 1 : 0) - this.width) * 0.001;
+      left[i] = m + d * this.width;
+      right[i] = m - d * this.width;
+    }
+    return [left, right];
+  }
+
+  /** A receiver only opens the second channel if the pilot tone stands clearly above the noise. */
+  private judge(pilot: number, x: Float32Array, quiet: number[]): void {
+    const turn = (2 * Math.PI * lineRate(this.std)) / stepRate(this.std);
+    // At these places between the signals there is nothing but noise. One of them per frame is enough.
+    if (quiet.length) this.noise += (measure(x, turn * quiet[this.frame++ % quiet.length]!).size - this.noise) * 0.2;
+    const good = pilot > 0.4 && this.noise < NOISE_LIMIT ? 1 : 0;
+    this.quality += (good - this.quality) * 0.2;
+    if (this.quality > 0.7) this.stereo = true;
+    if (this.quality < 0.3) this.stereo = false;
+  }
+
+  /** Takes sum and difference apart. `x` becomes the sum; both still contain higher frequencies. */
+  private split(x: Float32Array, turn: number, pilot: { size: number; angle: number }): Float32Array {
+    const n = x.length;
+    const carrier = Float32Array.from(x, (_, i) => Math.sin(2 * (turn * i + pilot.angle)));
+    for (let i = 0; i < n; i++) x[i]! -= pilot.size * Math.sin(turn * i + pilot.angle);
+    // At both ends, sum and difference go on as they are nearby, on a clean carrier.
+    const near = Math.round((4 * Math.PI) / turn);
+    const mean = (from: number): [number, number] => {
+      let m = 0, d = 0;
+      for (let i = from; i < from + near; i++) { m += x[i]! / near; d += (2 * x[i]! * carrier[i]!) / near; }
+      return [m, d];
+    };
+    const [m0, d0] = [this.lastMain, this.lastSide];
+    const [m1, d1] = mean(SEAM);
+    const [m2, d2] = mean(n - SEAM - near);
+    for (let i = 0; i < SEAM; i++) {
+      const t = (i + 1) / (SEAM + 1);
+      x[i] = m0 + (m1 - m0) * t + (d0 + (d1 - d0) * t) * carrier[i]!;
+      const k = n - SEAM + i;
+      x[k] = m2 + d2 * carrier[k]!;
+    }
+    this.lastMain = m2;
+    this.lastSide = d2;
+    return x.map((v, i) => 2 * v * carrier[i]!);
   }
 }
 
-export class TapeSound {
-  private readonly tracks: TapeTrack[];
-  constructor(s: TapeSettings) {
-    this.tracks = Array.from({ length: s.generations }, (_, g) => new TapeTrack(s, g));
-  }
-  process(audio: Float32Array, std: Standard): Float32Array {
-    return this.tracks.reduce((x, track) => track.process(x, std), audio);
-  }
-}
+/** Noise of a frequency measured over a frame, in units of the deviation, that ends stereo reception. */
+const NOISE_LIMIT = 0.012;

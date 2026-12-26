@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SoundPipeline } from '../src/app/sound-pipeline';
 import { defaults, toOsd, toSettings } from '../src/app/controls';
+import { Deck } from '../src/app/deck';
 import { canWrite, osdText } from '../src/app/osd';
 import { HISTORY_SLOTS, SearchHistory } from '../src/app/search-history';
 import { headLevel, headPosition, searchStrips } from '../src/signal/head-path';
@@ -64,12 +65,30 @@ describe.each([PAL, NTSC])('$name search', (std) => {
   });
 });
 
+describe('search buttons', () => {
+  it('begin slowly and get faster with every press, up to the limit', async () => {
+    const deck = new Deck();
+    const shown: number[] = [];
+    deck.onChange = () => shown.push(deck.rate);
+    for (let i = 0; i < 5; i++) await deck.press('forward');
+    expect(shown).toEqual([3, 5, 7, 9]);
+    await deck.press('rewind');
+    expect(deck.rate).toBe(-3);
+    deck.topRate = 5;
+    for (let i = 0; i < 3; i++) await deck.press('rewind');
+    expect(deck.rate).toBe(-5);
+    await deck.press('play');
+    await deck.press('forward');
+    expect(deck.rate).toBe(3);
+  });
+});
+
 describe('sound of the recorder', () => {
   it('is muted at every speed but the normal one', () => {
     const settings = toSettings({ ...defaults(), 'tape.on': true }, PAL);
     const heard = (extra: Partial<TapeSettings>) => {
       const audio = Float32Array.from({ length: 9600 }, (_, i) => 0.3 * Math.sin(i / 8));
-      return rms(new SoundPipeline(PAL).send(audio, { ...settings, tape: { ...settings.tape, ...extra } }).taped);
+      return rms(new SoundPipeline(PAL).send([audio, audio], { ...settings, tape: { ...settings.tape, ...extra } }).taped[0]);
     };
     expect(heard({})).toBeGreaterThan(0.1);
     for (const rate of [0, 7, -7]) expect(heard({ rate })).toBe(0);

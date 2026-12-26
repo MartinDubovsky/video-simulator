@@ -315,6 +315,17 @@ main {
   padding: 0;
 }
 
+.vcr button[data-speed] {
+  grid-auto-flow: column;
+  place-content: center;
+  gap: 6px;
+}
+
+.vcr button[data-speed]::after {
+  content: attr(data-speed);
+  font-variant-numeric: tabular-nums;
+}
+
 .vcr svg {
   width: 20px;
   fill: currentColor;

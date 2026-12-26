@@ -1,16 +1,24 @@
 import type { VideoFeed } from './video-feed';
 
+/** Odd multiples of the normal speed, because then the noise bars stand still. */
+export const SEARCH_RATES = [3, 5, 7, 9] as const;
+
 export type DeckMode = 'play' | 'pause' | 'forward' | 'rewind';
 
 /** Time the servo needs after a button until the picture is steady again. */
 const SETTLE_MS = 450;
+/** For so many screen refreshes a picture that was jumped to stays, or nobody could take it. */
+const SHOWN_REFRESHES = 2;
 /** After this time it is clear whether the browser really plays as fast as it was asked to. */
 const TRIAL_MS = 700;
 
 /** The transport of the video recorder: drives the video element, or a clock for photos and patterns. */
 export class Deck {
   mode: DeckMode = 'play';
-  searchRate = 7;
+  /** Fastest search that the recorder has. */
+  topRate = 9;
+  /** Speed of the current search. */
+  private searchRate: number = SEARCH_RATES[0];
   /** Told when the mode changes, also by itself at the beginning of the tape. */
   onChange: (mode: DeckMode) => void = () => {};
 
@@ -25,6 +33,8 @@ export class Deck {
   private first = true;
   /** Search by jumping, for rewinding and for browsers that cannot play fast enough. */
   private jump: { time: number; at: number } | undefined;
+  /** The element has reached a new place, and its picture can be taken before the next jump. */
+  private landed = 0;
   private trial: { time: number; at: number } | undefined;
 
   /** Tape speed as a multiple of the normal one. */
@@ -61,6 +71,16 @@ export class Deck {
     return at === undefined ? time : time + (performance.now() - at) / 1000;
   }
 
+  /** Rewinding with pictures that the app decodes, not with the video element. */
+  get rewinding(): boolean {
+    return this.jump !== undefined && this.ownRewind;
+  }
+
+  /** The same, also while everything is frozen. */
+  get ownRewind(): boolean {
+    return this.mode === 'rewind' && this.feed?.rewinder !== undefined && !this.feed.rewinder.failed;
+  }
+
   /** The tape is really running, not waiting for the first pictures. */
   get moving(): boolean {
     return this.running && this.mode !== 'pause' && (!this.own || this.own.at !== undefined);
@@ -87,10 +107,28 @@ export class Deck {
     this.first = true;
   }
 
+  /** A button of the recorder: a search begins slowly, and every further press of its button makes it faster. */
+  async press(mode: DeckMode): Promise<void> {
+    if (mode !== this.mode) {
+      await this.set(mode);
+    } else if (mode === 'forward' || mode === 'rewind') {
+      const next = SEARCH_RATES.find((rate) => rate > this.searchRate && rate <= this.topRate);
+      if (next) await this.change(mode, next);
+    } else if (mode === 'play') {
+      // Play pressed again brings the display back.
+      this.touch();
+    }
+  }
+
   async set(mode: DeckMode): Promise<void> {
-    if (mode === this.mode) return;
+    if (mode !== this.mode) await this.change(mode, SEARCH_RATES[0]);
+  }
+
+  private async change(mode: DeckMode, searchRate: number): Promise<void> {
+    // The place on the tape follows from the speed until now.
     if (this.video && this.jump) this.video.currentTime = this.jumpTarget();
     this.mode = mode;
+    this.searchRate = searchRate;
     this.first = false;
     this.changed = performance.now();
     this.onChange(mode);
@@ -99,6 +137,7 @@ export class Deck {
 
   /** Follows the whole simulation, which can be frozen in any mode. */
   async setRunning(running: boolean): Promise<void> {
+    if (this.video && this.jump) this.video.currentTime = this.jumpTarget();
     this.running = running;
     this.last = performance.now();
     await this.apply();
@@ -190,7 +229,8 @@ export class Deck {
       this.trial = undefined;
       // A negative distance means that the video has started over, so it is fast enough.
       if (done >= 0 && done < wanted * 0.5) this.startJumping();
-    } else if (this.jump && !video.seeking) {
+    } else if (this.jump && !this.rewinding && !video.seeking && ++this.landed > SHOWN_REFRESHES) {
+      this.landed = 0;
       video.currentTime = this.jumpTarget();
     }
     // At the beginning of the tape recorders change to playback.

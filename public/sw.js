@@ -4,7 +4,7 @@ const CACHE = 'video-simulator';
 const MOST_ENTRIES = 60;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(['./', './playback-worklet.js'])));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(['./', './stereo-worklet.js'])));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));

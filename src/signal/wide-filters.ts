@@ -94,29 +94,43 @@ export const modulation = (std: Standard): { blanking: number; depth: number } =
   std.name === 'PAL' ? { blanking: 0.73, depth: 0.63 } : { blanking: 0.75, depth: 0.625 };
 
 export const soundCarrier = (std: Standard, s: ChannelSettings): number => (std.name === 'PAL' ? s.palSound : 4.5e6);
+/** Distance of the second sound carrier of European stereo from the first: 15.5 lines. */
+const SECOND_HZ = 15.5 * 15_625;
+/** Britain never used it: with sound at 6 MHz, stereo was digital. */
+export const hasSecondCarrier = (std: Standard, s: ChannelSettings): boolean => std.name === 'PAL' && s.stereo && s.palSound !== 6e6;
+/** Above the first carrier in B/G, below it in D/K. */
+export const secondCarrier = (std: Standard, s: ChannelSettings): number =>
+  soundCarrier(std, s) + (s.palSound > 6e6 ? -SECOND_HZ : SECOND_HZ);
 /** Sound carrier amplitude against the vision carrier at sync tip (-13 dB). */
 export const SOUND_LEVEL = 0.224;
+/** The second one is weaker (-20 dB). */
+export const SECOND_LEVEL = 0.1;
 /** Share of the sound carrier that the picture receiver lets through for intercarrier sound. */
 const SOUND_SHELF = 0.03;
 
 export function channelFilters(std: Standard, s: ChannelSettings) {
   const fs = std.sampleRate;
   const sound = soundCarrier(std, s);
-  const video = designFilter((f) => fall(Math.abs(f), sound - 0.75e6, sound - 0.3e6), fs);
+  // The picture has to end below the lowest sound carrier.
+  const lowest = hasSecondCarrier(std, s) ? Math.min(sound, secondCarrier(std, s)) : sound;
+  const video = designFilter((f) => fall(Math.abs(f), lowest - 0.75e6, lowest - 0.3e6), fs);
   const receiver = designFilter((offset) => {
     // A wrongly tuned set moves the whole channel against its filter.
     const f = offset + s.tuning;
     if (f <= -0.75e6 || f >= sound + 0.8e6) return 0;
     if (f < 0.75e6) return 1 + f / 0.75e6; // Nyquist slope: both sidebands add up to a flat response
     const shelf = 2 * SOUND_SHELF;
-    return shelf * fall(f, sound + 0.3e6, sound + 0.8e6) + (2 - shelf) * fall(f, sound - 0.75e6, sound - 0.3e6);
+    return shelf * fall(f, sound + 0.3e6, sound + 0.8e6) + (2 - shelf) * fall(f, lowest - 0.75e6, lowest - 0.3e6);
   }, fs);
   // Narrow window around DC for the sound carrier after it has been shifted there.
   const narrow = designFilter((f) => fall(Math.abs(f), 0.02e6, 0.2e6), fs);
-  const tone = narrow.map((_, i) => {
-    // The same window, shifted up to the sound carrier.
-    const angle = (-2 * Math.PI * sound * ((i >> 1) - WIDE_MID)) / fs;
-    return narrow[i & ~1]! * (i % 2 === 0 ? Math.cos(angle) : Math.sin(angle));
+  /** A window, shifted up to a sound carrier. */
+  const shifted = (window: ComplexFilter, hz: number) => window.map((_, i) => {
+    const angle = (-2 * Math.PI * hz * ((i >> 1) - WIDE_MID)) / fs;
+    return window[i & ~1]! * (i % 2 === 0 ? Math.cos(angle) : Math.sin(angle));
   });
-  return { video, receiver, narrow, tone };
+  // American stereo needs more room around its carrier.
+  const wide = std.name === 'NTSC' && s.stereo;
+  const tone = shifted(wide ? designFilter((f) => fall(Math.abs(f), 0.12e6, 0.3e6), fs) : narrow, sound);
+  return { video, receiver, narrow, tone, second: shifted(narrow, secondCarrier(std, s)) };
 }

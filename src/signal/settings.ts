@@ -48,7 +48,8 @@ export interface TapeSettings {
   timebase: number;
   /** Replace dropouts with the line before. */
   dropoutCompensation: boolean;
-  audio: 'linear' | 'hifi';
+  /** Linear track in mono or stereo, or Hi-Fi, which is always stereo. */
+  audio: 'linear' | 'stereo' | 'hifi';
   /** Two heads leave noise in the still picture, four can avoid it. */
   heads: 2 | 4;
   /** Tape speed during playback of the last copy: 1 = normal, 0 = still, others = search. */
@@ -65,6 +66,8 @@ export interface ChannelSettings {
   on: boolean;
   /** Distance of the PAL sound carrier from vision: 5.5 MHz (B/G), 6 MHz (I) or 6.5 MHz (D/K). */
   palSound: number;
+  /** Send the sound in stereo, where the system can do it. */
+  stereo: boolean;
   /** Carrier-to-noise ratio in dB, in 5 MHz. */
   carrierToNoise: number;
   /** Reflection on the way: delay in seconds, strength, phase in degrees and drift in turns per second. */
@@ -120,7 +123,7 @@ export const TAPE_DEFAULTS: TapeSettings = {
 };
 
 export const CHANNEL_DEFAULTS: ChannelSettings = {
-  on: false, palSound: 5.5e6, carrierToNoise: 45, echoDelay: 1.5e-6, echoGain: 0, echoPhase: 0, echoDrift: 0,
+  on: false, palSound: 5.5e6, stereo: false, carrierToNoise: 45, echoDelay: 1.5e-6, echoGain: 0, echoPhase: 0, echoDrift: 0,
   tuning: 0, detector: 'synchronous', seed: 1,
 };
 

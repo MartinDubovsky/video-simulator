@@ -108,10 +108,10 @@ export const BLOCKS: readonly Block[] = [
   },
   {
     section: 'tape', id: 'deck', title: 'Pause and search', when: ['tape.on', true],
-    help: 'For the VCR buttons below the picture. At any speed but the normal one the heads cross several tracks, which leaves bars of noise.',
+    help: 'For the VCR buttons below the picture. A search begins at 3×, and pressing its button again makes it faster. At any speed but the normal one the heads cross several tracks, which leaves bars of noise.',
     controls: [
       choice('heads', 'Video heads', '2', ['2', '2 heads'], ['4', '4 heads']),
-      choice('searchRate', 'Search speed', '7', ['3', '3×'], ['5', '5×'], ['7', '7×'], ['9', '9×']),
+      choice('topSearch', 'Fastest search', '9', ['3', '3×'], ['5', '5×'], ['7', '7×'], ['9', '9×']),
     ],
   },
   {
@@ -125,8 +125,8 @@ export const BLOCKS: readonly Block[] = [
   },
   {
     section: 'tape', id: 'tapeAudio', title: 'Sound track', when: ['tape.on', true],
-    help: 'The linear track is narrow and hisses. Hi-Fi is written by the rotating heads: clean, but it buzzes when tracking is off.',
-    controls: [choice('tapeSound', 'Track', 'linear', ['linear', 'Linear'], ['hifi', 'Hi-Fi'])],
+    help: 'The linear track is narrow and hisses; split in two for stereo, it hisses more. Hi-Fi is written by the rotating heads: clean, but it buzzes when tracking is off and then falls back to mono.',
+    controls: [choice('tapeSound', 'Track', 'linear', ['linear', 'Linear mono'], ['stereo', 'Linear stereo'], ['hifi', 'Hi-Fi stereo'])],
   },
   {
     section: 'impairments', id: 'noise', title: 'Noise', on: false,
@@ -197,6 +197,11 @@ export const BLOCKS: readonly Block[] = [
       range('cnDb', 'Signal above noise', 30, 0, 60, 1, 'dB'),
       { ...choice('palSound', 'Sound carrier', '6.5', ['5.5', '5.5 MHz'], ['6', '6 MHz'], ['6.5', '6.5 MHz']), when: ['std', 'PAL'] },
     ],
+  },
+  {
+    section: 'channel', id: 'airSound', title: 'Sound', when: ['channel.on', true],
+    help: 'PAL sends the right side on a second, weaker sound carrier. NTSC hides the difference of both sides above the sound. Weak signals hiss more in stereo, until the set returns to mono. With PAL sound at 6 MHz, stereo was digital (NICAM), which is not simulated, so it stays mono.',
+    controls: [choice('airSound', 'Transmission', 'stereo', ['stereo', 'Stereo'], ['mono', 'Mono'])],
   },
   {
     section: 'channel', id: 'radioEcho', title: 'Reflection', on: false, when: ['channel.on', true],
@@ -353,7 +358,7 @@ export function toSettings(v: Values, std: Standard): ChainSettings {
       tracking: num('tracking') / 100,
       timebase: num('timebaseNs') * 1e-9,
       dropoutCompensation: on('doc'),
-      audio: v.tapeSound === 'hifi' ? 'hifi' : 'linear',
+      audio: v.tapeSound === 'hifi' || v.tapeSound === 'stereo' ? v.tapeSound : 'linear',
       heads: v.heads === '4' ? 4 : 2,
       // Changed by the player while the recorder is operated.
       rate: 1,
@@ -364,6 +369,7 @@ export function toSettings(v: Values, std: Standard): ChainSettings {
     channel: {
       on: on('channel'),
       palSound: num('palSound') * 1e6,
+      stereo: v.airSound !== 'mono',
       carrierToNoise: num('cnDb'),
       echoDelay: num('radioEchoUs') * 1e-6,
       echoGain: on('radioEcho') ? num('radioEchoLevel') / 100 : 0,

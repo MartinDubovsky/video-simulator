@@ -22,6 +22,9 @@ const STAGES = {
   'PAL air, strong': (r) => r.color < 0.03 && r.noise < 0.03 && r.sound > 45,
   'PAL D-K air, strong': (r) => r.color < 0.03 && r.sound > 45,
   'NTSC air, strong': (r) => r.color < 0.03 && r.sound > 45,
+  'PAL air, stereo': (r) => r.color < 0.03 && r.sound > 35 && r.separation > 30,
+  'PAL D-K air, stereo': (r) => r.color < 0.03 && r.sound > 35 && r.separation > 30,
+  'NTSC air, stereo': (r) => r.color < 0.03 && r.sound > 27 && r.separation > 15,
   'PAL air, envelope detector': (r) => r.color > 0.05 && r.sound > 45,
   'PAL air, 25 dB': (r) => r.noise > 0.05 && r.sound > 40,
   'PAL air, 6 dB': (r) => r.noise > 0.3 && r.sound < 30,
@@ -54,10 +57,10 @@ try {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${compare ? list : `finite: ${finite}`}`);
     writeFileSync(`test-output/${name.replace(/\W+/g, '-')}.png`, Buffer.from(image.split(',')[1], 'base64'));
   }
-  for (const { name, color, noise, sound, image } of stages) {
-    const ok = STAGES[name]?.({ color, noise, sound }) ?? true;
+  for (const { name, color, noise, sound, separation, image } of stages) {
+    const ok = STAGES[name]?.({ color, noise, sound, separation }) ?? true;
     failed ||= !ok;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: colour error ${color.toFixed(3)}, noise ${noise.toFixed(3)}${sound === undefined ? '' : `, sound ${sound.toFixed(1)} dB`}`);
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: colour error ${color.toFixed(3)}, noise ${noise.toFixed(3)}${sound === undefined ? '' : `, sound ${sound.toFixed(1)} dB`}${separation === undefined ? '' : `, sides ${separation.toFixed(1)} dB apart`}`);
     writeFileSync(`test-output/${name.replace(/\W+/g, '-')}.png`, Buffer.from(image.split(',')[1], 'base64'));
   }
 } finally {

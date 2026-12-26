@@ -2,8 +2,9 @@ import { FILTER_ORDER, MID, TAPS, designFilters } from '../signal/chain-filters'
 import { lineStart } from '../signal/standards';
 import type { Standard } from '../signal/standards';
 import { SOUND_STEP, soundCount, soundOffset } from '../signal/sound';
+import type { Carriers } from '../signal/sound';
 import { ENVELOPE_STEP, tapeMotion } from '../signal/tape';
-import { WIDE_MID, WIDE_TAPS, channelFilters, tapeFilters } from '../signal/wide-filters';
+import { WIDE_MID, WIDE_TAPS, channelFilters, hasSecondCarrier, tapeFilters } from '../signal/wide-filters';
 import type { ComplexFilter } from '../signal/wide-filters';
 import { KILLER_THRESHOLD, VERTICAL_THRESHOLD } from '../signal/sync';
 import { SOURCE_WIDTH } from '../signal/picture';
@@ -26,7 +27,7 @@ import type { Fit } from '../app/source';
 
 const WIDE_ORDER = [
   'tapeRecord', 'tapeHeads', 'tapePlay', 'tapeChroma', 'channelVideo', 'channelReceiver', 'channelNarrow',
-  'channelSound',
+  'channelSound', 'channelSecond',
 ] as const;
 const screaming = (name: string) => name.replace(/[A-Z]/g, '_$&').toUpperCase();
 
@@ -117,16 +118,16 @@ export interface Chain {
   /** Picture of the recorder's display, as large as the source pictures. Used while `tape.osd` is on. */
   setDisplay(source: HTMLCanvasElement): void;
   /**
-   * Runs one frame through the whole chain. `sound` is the phase of the sound carrier from
-   * `SoundTransmitter`; without it the carrier is silent. With `oneField`, only the first field is
+   * Runs one frame through the whole chain. `sound` holds the phases of the sound carriers from
+   * `SoundTransmitter`; without them the carriers are silent. With `oneField`, only the first field is
    * computed, in half the time; then only the view of the first field is valid.
    */
-  process(frame: number, settings: ChainSettings, sound?: Float32Array, oneField?: boolean): void;
+  process(frame: number, settings: ChainSettings, sound?: Carriers, oneField?: boolean): void;
   /**
-   * Sound carrier of the last frame as received, for `SoundReceiver`. Only with the channel on.
+   * Sound carriers of the last frame as received, for `SoundReceiver`. Only with the channel on.
    * Covers only the first field if nothing else was computed.
    */
-  readSound(frame: number): Promise<Float32Array>;
+  readSound(frame: number): Promise<Carriers>;
   show(target: GPUTexture, view: View, display: DisplaySettings): void;
   readSignal(point: ProbePoint, ranges: { start: number; length: number }[]): Promise<Float32Array[]>;
   readTiming(): Promise<TimingReadout>;
@@ -141,6 +142,8 @@ export async function createChain(
   format: GPUTextureFormat,
   initial: ChainSettings,
 ): Promise<Chain> {
+  /** Room for the values of one sound carrier. */
+  const soundValues = Math.ceil(std.samplesPerFrame / SOUND_STEP) + 2;
   const constants = [
     // Constants rather than uniforms: the compiler turns divisions by them into something fast.
     `const TOTAL = ${std.samplesPerFrame}u;`,
@@ -150,6 +153,7 @@ export async function createChain(
     `const MID = ${MID};`,
     `const VERTICAL_THRESHOLD = ${VERTICAL_THRESHOLD};`,
     `const KILLER_THRESHOLD = ${KILLER_THRESHOLD};`,
+    `const SOUND_VALUES = ${soundValues}u;`,
     `const WIDE_TAPS = ${WIDE_TAPS}u;`,
     `const WIDE_MID = ${WIDE_MID};`,
     ...FILTER_ORDER.map((name, i) => `const ${screaming(name)} = ${i * TAPS}u;`),
@@ -186,8 +190,9 @@ export async function createChain(
   const motion = buffer((std.lines + 1) * 8, GPUBufferUsage.COPY_DST);
   const wave = buffer(total * 8);
   const carrier = buffer((std.lines + 1) * 8);
-  const soundPhase = buffer((Math.ceil(total / SOUND_STEP) + 2) * 4, GPUBufferUsage.COPY_DST);
-  const soundOut = buffer((Math.ceil(total / SOUND_STEP) + 1) * 8);
+  // Twice the room, for the second carrier.
+  const soundPhase = buffer(soundValues * 2 * 4, GPUBufferUsage.COPY_DST);
+  const soundOut = buffer(soundValues * 2 * 8);
   const wide = buffer(WIDE_ORDER.length * WIDE_TAPS * 8, GPUBufferUsage.COPY_DST);
   const separated = buffer(total * 8);
   const timing = buffer((TIMING_HEAD + TIMING_LINE * 625) * 4);
@@ -367,6 +372,8 @@ export async function createChain(
   const fitBuffer = uniform(64);
   const slots: GPUTexture[] = [];
 
+  /** The last frame had two sound carriers. */
+  let second = false;
   let designed = '';
   let designedTape = '';
   let designedChannel = '';
@@ -485,11 +492,11 @@ export async function createChain(
         const f = tapeFilters(std, tape.speed);
         uploadWide({ tapeRecord: f.record, tapeHeads: f.heads, tapePlay: f.play, tapeChroma: f.chroma });
       }
-      const channelKey = [channel.palSound, channel.tuning].join();
+      const channelKey = [channel.palSound, channel.tuning, channel.stereo].join();
       if (channel.on && designedChannel !== channelKey) {
         designedChannel = channelKey;
         const f = channelFilters(std, channel);
-        uploadWide({ channelVideo: f.video, channelReceiver: f.receiver, channelNarrow: f.narrow, channelSound: f.tone });
+        uploadWide({ channelVideo: f.video, channelReceiver: f.receiver, channelNarrow: f.narrow, channelSound: f.tone, channelSecond: f.second });
       }
 
       timed = new Set();
@@ -521,8 +528,10 @@ export async function createChain(
       signal = damaged.output;
       points.cable = signal;
       if (channel.on) {
-        const silence = new Float32Array(Math.ceil(total / SOUND_STEP) + 2);
-        device.queue.writeBuffer(soundPhase, 0, (sound ?? silence) as Float32Array<ArrayBuffer>);
+        const silence = new Float32Array(soundValues);
+        device.queue.writeBuffer(soundPhase, 0, (sound?.first ?? silence) as Float32Array<ArrayBuffer>);
+        second = hasSecondCarrier(std, channel);
+        if (second) device.queue.writeBuffer(soundPhase, soundValues * 4, (sound?.second ?? silence) as Float32Array<ArrayBuffer>);
         dispatch(encoder, 'channel', [
           step('transmit', signal), step('tune'), step('averageLines'), step('findCarrier'), step('detect'),
           step('takeSound'),
@@ -540,8 +549,10 @@ export async function createChain(
       const values = lines === std.lines
         ? soundCount(std, frame)
         : Math.floor((total / 2 - soundOffset(std, frame)) / SOUND_STEP);
-      const [received] = await read(soundOut, [{ start: 0, length: values * 2 }]);
-      return received!;
+      const ranges = [{ start: 0, length: values * 2 }];
+      if (second) ranges.push({ start: soundValues * 2, length: values * 2 });
+      const [first, other] = await read(soundOut, ranges);
+      return other ? { first: first!, second: other } : { first: first! };
     },
     show(target, view, settings) {
       device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, target.height));

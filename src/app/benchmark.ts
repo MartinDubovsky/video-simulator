@@ -1,5 +1,5 @@
 import { createChain } from '../gpu/chain';
-import { SoundTransmitter, blockLength } from '../signal/sound';
+import { SoundTransmitter, blockLength, silence } from '../signal/sound';
 import { colorBars } from '../signal/picture';
 import { PAL } from '../signal/standards';
 import { previewPlan } from './clock';
@@ -98,7 +98,7 @@ export async function runBenchmark(options: {
         const start = performance.now();
         for (let k = 0; k < BATCH; k++, frame++) {
           chain.capture('both', picture);
-          const phase = transmitter.modulate(new Float32Array(blockLength(PAL, frame)));
+          const phase = transmitter.modulate(silence(blockLength(PAL, frame)), true);
           chain.process(frame, look.settings, phase, look.plan.oneField);
           chain.show(target, look.plan.scan === 'off' ? 'woven' : 'first-field', look.display);
         }

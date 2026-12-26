@@ -1,5 +1,7 @@
-import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from 'mediabunny';
-import type { VideoSample } from 'mediabunny';
+import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, VideoSampleSink } from 'mediabunny';
+import type { InputVideoTrack, VideoSample } from 'mediabunny';
+import { Rewinder } from './rewinder';
+import type { Group, GroupReader } from './rewinder';
 
 /** One decoded picture of a video. */
 export interface Frame {
@@ -47,7 +49,7 @@ export class VideoFeed {
   private restarts: number[] = [];
   private asked = 0;
 
-  constructor(private readonly reader: FrameReader) {}
+  constructor(private readonly reader: FrameReader, readonly rewinder?: Rewinder) {}
 
   /** Undefined if this browser cannot decode the video here. */
   static async open(file: Blob, duration: number): Promise<VideoFeed | undefined> {
@@ -65,7 +67,7 @@ export class VideoFeed {
             for await (const sample of sink.samples(from)) yield toFrame(sample);
           },
           dispose: () => input.dispose(),
-        });
+        }, new Rewinder(await groupReader(track)));
       }
     } catch {
       // The video element may still be able to play it.
@@ -103,6 +105,7 @@ export class VideoFeed {
   }
 
   dispose(): void {
+    this.rewinder?.dispose();
     this.failed = true;
     this.stop();
     this.reader.dispose();
@@ -182,6 +185,57 @@ function toFrame(sample: VideoSample): Frame {
     close() {
       image.close();
       sample.close();
+    },
+  };
+}
+
+/** Reads groups of pictures for rewinding, all with one decoder. */
+async function groupReader(track: InputVideoTrack): Promise<GroupReader> {
+  const packets = new EncodedPacketSink(track);
+  const config = await track.getDecoderConfig();
+  const [width, height, rotation] = [await track.getDisplayWidth(), await track.getDisplayHeight(), await track.getRotation()];
+  if (!config) throw new Error('This video cannot be decoded.');
+  let decoder: VideoDecoder | undefined;
+  let output: (image: VideoFrame) => void = (image) => image.close();
+  let failure: ((error: Error) => void) | undefined;
+  const ready = () => {
+    if (decoder?.state === 'configured') return decoder;
+    decoder = new VideoDecoder({ output: (image) => output(image), error: (error) => failure?.(error) });
+    decoder.configure(config);
+    return decoder;
+  };
+
+  return {
+    async before(time) {
+      const last = time <= 0 ? null : await packets.getPacket(time - 1e-3);
+      const first = last && (await packets.getKeyPacket(last.timestamp, { verifyKeyPackets: true }));
+      if (!last || !first) return undefined;
+      const list = [first];
+      // The order in the file is that of decoding, so the last one needed may come before others.
+      while (list.at(-1)!.sequenceNumber < last.sequenceNumber) {
+        const next = await packets.getNextPacket(list.at(-1)!);
+        if (!next) break;
+        list.push(next);
+      }
+      return {
+        start: first.timestamp,
+        length: list.length,
+        async decode(count, want, take) {
+          const active = ready();
+          output = (image) => {
+            const at = image.timestamp / 1e6;
+            if (at >= first.timestamp - 1e-4 && want(at)) take({ time: at, image, width, height, rotation });
+            image.close();
+          };
+          const broken = new Promise<never>((_, reject) => (failure = reject));
+          for (const packet of list.slice(0, count)) active.decode(packet.toEncodedVideoChunk());
+          await Promise.race([active.flush(), broken]);
+        },
+      } satisfies Group;
+    },
+    dispose() {
+      if (decoder && decoder.state !== 'closed') decoder.close();
+      decoder = undefined;
     },
   };
 }

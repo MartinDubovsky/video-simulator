@@ -5,7 +5,7 @@ import {
 import { createChain } from '../gpu/chain';
 import type { View } from '../gpu/chain';
 import { SOURCE_WIDTH } from '../signal/picture';
-import { SOUND_RATE, blockLength, blockStart } from '../signal/sound';
+import { SOUND_RATE, blockLength, blockStart, silence } from '../signal/sound';
 import { rasterWindow } from '../signal/window';
 import { AudioStore, testTone } from './audio-store';
 import { Osd, osdText } from './osd';
@@ -152,7 +152,7 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
       const at = blockStart(std, f) / SOUND_RATE;
       const count = blockLength(std, f);
       await audio?.prepare(at, 1);
-      const dry = audio?.read(at, count) ?? (job.tone && !job.file ? testTone(at, count) : new Float32Array(count));
+      const dry = audio?.read(at, count) ?? (job.tone && !job.file ? testTone(at, count) : silence(count));
       const { taped, phase } = pipeline.send(dry, settings);
       const shown = osd && recorder.render(std, osd, osdText(osd, 'play', at, at));
       if (shown) chain.setDisplay(shown);
@@ -160,7 +160,7 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
       const heard = phase ? pipeline.receive(await chain.readSound(f), count) : taped;
       if (sound) {
         const buffer = new AudioBuffer({ numberOfChannels: 2, length: count, sampleRate: SOUND_RATE });
-        for (let c = 0; c < 2; c++) buffer.copyToChannel(heard.map((v) => Math.max(-1, Math.min(1, v))), c);
+        for (let c = 0; c < 2; c++) buffer.copyToChannel(heard[c as 0 | 1].map((v) => Math.max(-1, Math.min(1, v))), c);
         await sound.add(buffer);
       }
 

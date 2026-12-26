@@ -7,7 +7,9 @@ import { HELP } from '../src/app/help';
 import { PRESETS, applyPreset, isActive } from '../src/app/presets';
 import { SoundPipeline } from '../src/app/sound-pipeline';
 import { CHANNEL_DEFAULTS, TAPE_DEFAULTS } from '../src/signal/settings';
-import { SOUND_RATE, SOUND_STEP, TapeSound, blockLength, blockStart, soundCount, soundOffset, speedError } from '../src/signal/sound';
+import { SOUND_RATE, SOUND_STEP, blockLength, blockStart, soundCount, soundOffset } from '../src/signal/sound';
+import type { Stereo } from '../src/signal/sound';
+import { TapeSound, speedError } from '../src/signal/tape-sound';
 import { NTSC, PAL } from '../src/signal/standards';
 import { wander } from '../src/signal/wander';
 import { rms } from './helpers';
@@ -67,7 +69,7 @@ describe('wander', () => {
 /** Relative speed of the tape every 10 ms, measured from the zero crossings of a played-back tone. */
 function speedOf(tape: Partial<typeof TAPE_DEFAULTS>, seconds: number): number[] {
   const tone = Float32Array.from({ length: seconds * SOUND_RATE }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 3000 * i) / SOUND_RATE));
-  const out = new TapeSound({ ...TAPE_DEFAULTS, on: true, wear: 0, ...tape }).process(tone, PAL);
+  const [out] = new TapeSound({ ...TAPE_DEFAULTS, on: true, wear: 0, ...tape }, PAL).process([tone, tone]);
   const crossings: number[] = [];
   for (let i = SOUND_RATE; i < out.length; i++) {
     if (out[i - 1]! < 0 && out[i]! >= 0) crossings.push(i - out[i]! / (out[i]! - out[i - 1]!));
@@ -109,8 +111,11 @@ describe('wow and flutter', () => {
 
 describe('live sound through the channel', () => {
   const settings = { ...toSettings(defaults(), PAL), channel: { ...CHANNEL_DEFAULTS, on: true } };
-  const tone = (std: typeof PAL, f: number) => Float32Array.from({ length: blockLength(std, f) }, (_, i) =>
-    0.5 * Math.sin((2 * Math.PI * 1000 * (blockStart(std, f) + i)) / SOUND_RATE));
+  const tone = (std: typeof PAL, f: number): Stereo => {
+    const x = Float32Array.from({ length: blockLength(std, f) }, (_, i) =>
+      0.5 * Math.sin((2 * Math.PI * 1000 * (blockStart(std, f) + i)) / SOUND_RATE));
+    return [x, x];
+  };
   const quality = (x: number[]) => {
     let c = 0, s = 0;
     const w = (2 * Math.PI * 1000) / SOUND_RATE;
@@ -122,7 +127,7 @@ describe('live sound through the channel', () => {
   it.each([PAL, NTSC])('$name stays clean without any answer from the GPU', (std) => {
     const p = new SoundPipeline(std);
     const out: number[] = [];
-    for (let f = 0; f < 10; f++) out.push(...p.hear(p.send(tone(std, f), settings).phase!, f, blockLength(std, f)));
+    for (let f = 0; f < 10; f++) out.push(...p.hear(p.send(tone(std, f), settings).phase!, f, blockLength(std, f))[0]);
     expect(quality(out.slice(4000, 4000 + 48 * 200))).toBeGreaterThan(45);
   });
 
@@ -132,16 +137,17 @@ describe('live sound through the channel', () => {
       const out: number[] = [];
       for (let f = 0; f < 10; f++) {
         const { phase } = p.send(tone(PAL, f), settings);
-        out.push(...p.hear(phase!, f, blockLength(PAL, f)));
+        out.push(...p.hear(phase!, f, blockLength(PAL, f))[0]);
         const wave = new Float32Array(2 * Math.floor(soundCount(PAL, f) / 2));
         for (let i = 0; i < wave.length / 2; i++) {
           const at = i + soundOffset(PAL, f) / SOUND_STEP;
           const k = Math.floor(at);
-          const angle = 2 * Math.PI * (phase![k]! + (phase![k + 1]! - phase![k]!) * (at - k));
+          const { first } = phase!;
+          const angle = 2 * Math.PI * (first[k]! + (first[k + 1]! - first[k]!) * (at - k));
           wave[i * 2] = Math.cos(angle) + noise * Math.sin(i * 12.9898 + f) * Math.cos(i * 78.233);
           wave[i * 2 + 1] = Math.sin(angle) + noise * Math.cos(i * 39.425 + f) * Math.sin(i * 11.13);
         }
-        p.learn(wave, phase!, f);
+        p.learn({ first: wave }, phase!, f);
       }
       return quality(out.slice(4000, 4000 + 48 * 200));
     };
