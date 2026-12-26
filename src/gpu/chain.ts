@@ -9,6 +9,8 @@ import type { ComplexFilter } from '../signal/wide-filters';
 import { KILLER_THRESHOLD, VERTICAL_THRESHOLD } from '../signal/sync';
 import { SOURCE_WIDTH } from '../signal/picture';
 import { rasterWindow } from '../signal/window';
+import { PERFECT_TUBE, isBent, needsTube, packTube } from './tube';
+import type { TubeSettings } from './tube';
 import type { Area } from '../signal/window';
 import type { ImpairmentSettings } from '../signal/settings';
 import { activeLines, packParams, paramsStruct } from './params';
@@ -18,6 +20,7 @@ import common from './shaders/common.wgsl?raw';
 import decodeShader from './shaders/decode.wgsl?raw';
 import finishedShader from './shaders/finished.wgsl?raw';
 import displayShader from './shaders/display.wgsl?raw';
+import tubeShader from './shaders/tube.wgsl?raw';
 import encodeShader from './shaders/encode.wgsl?raw';
 import impairShader from './shaders/impair.wgsl?raw';
 import syncShader from './shaders/sync.wgsl?raw';
@@ -58,10 +61,12 @@ export interface DisplaySettings {
   strength: number;
   /** Light of the previous field that is still visible, 0..1. Only for interlaced scanlines. */
   afterglow: number;
+  tube: TubeSettings;
 }
 
 export const PLAIN_DISPLAY: DisplaySettings = {
   area: 'picture', surroundings: 1, hidden: 0.04, reveal: false, scan: 'off', strength: 0, afterglow: 0,
+  tube: PERFECT_TUBE,
 };
 
 /** Fills the `View` struct of display.wgsl. */
@@ -76,8 +81,12 @@ function packView(std: Standard, view: View, d: DisplaySettings, height: number)
   return data;
 }
 
-/** Rows above and below the visible area in the raster picture, as in display.wgsl. */
+/** Rows kept above and below the visible area. */
 const SPARE_ROWS = 4;
+/** Share of the visible area kept on every side when a bent picture may show more of it. */
+const SPARE_SHARE = 0.12;
+/** Size of the blurred picture for the light scattered in the glass. */
+const GLOW_SIZE = [160, 120] as const;
 /** More would not show anything new: a line has about 1100 samples. */
 const MAX_RASTER_WIDTH = 1536;
 
@@ -171,7 +180,7 @@ export async function createChain(
   const channelModule = load(channelShader);
   const syncModule = load(syncShader);
   const decodeModule = load(decodeShader + finishedShader);
-  const displayModule = load(displayShader + finishedShader);
+  const displayModule = load(displayShader + tubeShader + finishedShader);
 
   const total = std.samplesPerFrame;
   const buffers: GPUBuffer[] = [];
@@ -335,29 +344,39 @@ export async function createChain(
     fragment: { module: displayModule, entryPoint: 'display', targets: [{ format }] },
   });
   const viewBuffer = uniform(48);
-  const rasterFormat = 'rgba8unorm';
-  const rasterize = await device.createRenderPipelineAsync({
+  const tubeBuffer = uniform(128);
+  /** Linear light needs more than 8 bits. */
+  const rasterFormat = 'rgba16float';
+  const inner = (entryPoint: string) => device.createRenderPipelineAsync({
     layout: 'auto',
     vertex: { module: displayModule, entryPoint: 'fullscreen' },
-    fragment: { module: displayModule, entryPoint: 'rasterize', targets: [{ format: rasterFormat }] },
+    fragment: { module: displayModule, entryPoint, targets: [{ format: rasterFormat }] },
   });
-  const rasterizeGroup = group(rasterize, { 0: params, 2: timing, 3: separated, 6: viewBuffer });
-  let raster: { texture: GPUTexture; groups: GPUBindGroup[] } | undefined;
+  const [rasterize, spreadAcross, spreadDown, measureLoad] = await Promise.all(
+    ['rasterize', 'spreadAcross', 'spreadDown', 'measureLoad'].map(inner)) as [
+    GPURenderPipeline, GPURenderPipeline, GPURenderPipeline, GPURenderPipeline];
+  const rasterizeGroup = group(rasterize, { 0: params, 2: timing, 3: separated, 6: viewBuffer, 8: tubeBuffer });
+  const lightTexture = (size: readonly [number, number]) => device.createTexture({
+    size: [...size], format: rasterFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const [halfway, glow, beamLoad] = [lightTexture(GLOW_SIZE), lightTexture(GLOW_SIZE), lightTexture([1, 64])];
+  const spreadDownGroup = group(spreadDown, { 0: params, 5: sampler, 8: tubeBuffer, 11: halfway });
+  const measureLoadGroup = group(measureLoad, { 5: sampler, 6: viewBuffer, 8: tubeBuffer, 9: glow });
+  let raster: { texture: GPUTexture; groups: GPUBindGroup[]; spread: GPUBindGroup } | undefined;
   /** What the raster picture shows; empty after a new frame. */
   let rasterKey = '';
   const rasterFor = (width: number, height: number) => {
     if (raster?.texture.width === width && raster.texture.height === height) return raster;
     raster?.texture.destroy();
     rasterKey = '';
-    const texture = device.createTexture({
-      size: [width, height],
-      format: rasterFormat,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
+    const texture = lightTexture([width, height]);
     raster = {
       texture,
       groups: pictures.map((picture) =>
-        group(display, { 0: params, 4: picture, 5: sampler, 6: viewBuffer, 7: texture })),
+        group(display, {
+          0: params, 4: picture, 5: sampler, 6: viewBuffer, 7: texture, 8: tubeBuffer, 9: glow, 10: beamLoad,
+        })),
+      spread: group(spreadAcross, { 0: params, 5: sampler, 6: viewBuffer, 7: texture, 8: tubeBuffer }),
     };
     return raster;
   };
@@ -599,7 +618,15 @@ export async function createChain(
     show(target, view, settings) {
       device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, target.height));
       const w = rasterWindow(std, settings);
-      const picture = rasterFor(Math.min(target.width, MAX_RASTER_WIDTH), w.row1 - w.row0 + 2 * SPARE_ROWS);
+      const { tube } = settings;
+      const bent = isBent(tube);
+      const [across, down] = [w.x1 - w.x0, w.row1 - w.row0];
+      const spareX = bent ? across * SPARE_SHARE : 0;
+      const spareRows = bent ? Math.ceil(down * SPARE_SHARE) : SPARE_ROWS;
+      const kept = [w.x0 - spareX, w.x1 + spareX, w.row0 - spareRows, down + 2 * spareRows] as const;
+      device.queue.writeBuffer(tubeBuffer, 0, packTube(tube, needsTube(tube, settings.scan), kept, target));
+      const picture = rasterFor(
+        Math.round(Math.min(target.width, MAX_RASTER_WIDTH) * (1 + (2 * spareX) / across)), kept[3]);
       const encoder = device.createCommandEncoder();
       const draw = (to: GPUTexture, pipeline: GPURenderPipeline, resources: GPUBindGroup, timing = {}) => {
         const render = encoder.beginRenderPass({
@@ -611,11 +638,16 @@ export async function createChain(
         render.draw(3);
         render.end();
       };
-      const key = [w.x0, w.x1, w.row0, settings.reveal].join();
+      const key = [...kept, settings.reveal, settings.area === 'full'].join();
       const original = view === 'original' || view === 'original-second';
       if (!original && key !== rasterKey) {
         rasterKey = key;
         draw(picture.texture, rasterize, rasterizeGroup);
+      }
+      if (!original && (tube.glow > 0 || tube.breathing > 0)) {
+        draw(halfway, spreadAcross, picture.spread);
+        draw(glow, spreadDown, spreadDownGroup);
+        draw(beamLoad, measureLoad, measureLoadGroup);
       }
       draw(target, display, picture.groups[view === 'original-second' ? 1 : 0]!, timestamps('display'));
       device.queue.submit([encoder.finish()]);
@@ -665,7 +697,7 @@ export async function createChain(
       raster?.texture.destroy();
       clock?.destroy();
       clockBuffer?.destroy();
-      [...buffers, params, viewBuffer, fitBuffer, osd, ...pictures, ...slots, ...smallSlots.map((s) => s.texture)].forEach((r) => r.destroy());
+      [...buffers, params, viewBuffer, tubeBuffer, halfway, glow, beamLoad, fitBuffer, osd, ...pictures, ...slots, ...smallSlots.map((s) => s.texture)].forEach((r) => r.destroy());
     },
   };
 }

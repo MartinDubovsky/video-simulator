@@ -1,12 +1,13 @@
 import type { DisplaySettings } from '../gpu/chain';
 import type { ChainSettings } from '../gpu/params';
+import type { TubeSettings } from '../gpu/tube';
 import { DECODER_DEFAULTS, NO_IMPAIRMENT, noiseFromSnr } from '../signal/settings';
 import type { Standard } from '../signal/standards';
 import type { OsdSettings } from './osd';
 
 export type Value = number | string | boolean;
 export type Values = Record<string, Value>;
-export type Section = 'source' | 'encoder' | 'tape' | 'impairments' | 'channel' | 'decoder' | 'display' | 'performance';
+export type Section = 'source' | 'encoder' | 'tape' | 'impairments' | 'channel' | 'decoder' | 'display' | 'tube' | 'performance';
 
 /** Shown only while another setting has this value. */
 type When = readonly [id: string, value: Value];
@@ -277,12 +278,65 @@ export const BLOCKS: readonly Block[] = [
     controls: [],
   },
   {
-    section: 'display', id: 'scan', title: 'Scanlines', on: false,
-    help: 'Draws every line as the soft stripe of an electron beam, wider where it is brighter. Clearest with a large picture.',
+    section: 'tube', id: 'scan', title: 'Scanlines', on: false,
+    help: 'Draws every line as the soft stripe of an electron beam, wider where it is brighter. Clearest with a large picture. Brightness decides whether peaks of light are cut to keep the picture bright, or everything gets darker as on a real tube seen by day.',
     controls: [
       range('scanStrength', 'Strength', 80, 0, 100, 1, '%'),
       choice('scanMode', 'Movement', 'steady', ['steady', 'Steady'], ['interlaced', 'Interlaced']),
       { ...range('afterglow', 'Afterglow of the previous field', 35, 0, 100, 1, '%'), when: ['scanMode', 'interlaced'] },
+      range('tubeLight', 'Brightness', 75, 0, 100, 1, '%'),
+    ],
+  },
+  {
+    section: 'tube', id: 'mask', title: 'Mask', on: false,
+    help: 'The red, green and blue phosphors behind the mask. It needs at least three screen pixels for each group of colours, so it is made for a large screen and fades out on a phone.',
+    controls: [
+      choice('maskType', 'Type', 'stripes', ['stripes', 'Stripes'], ['slots', 'Slots'], ['dots', 'Dots']),
+      range('maskPct', 'Strength', 50, 0, 100, 1, '%'),
+      range('triads', 'Colour groups across', 560, 240, 1000, 20, ''),
+    ],
+  },
+  {
+    section: 'tube', id: 'glow', title: 'Glow', on: false,
+    help: 'Light that is scattered in the thick front glass. Bright areas get a halo, and dark ones next to them are not quite black.',
+    controls: [range('glowPct', 'Scattered light', 8, 1, 50, 1, '%')],
+  },
+  {
+    section: 'tube', id: 'glass', title: 'Curved glass', on: false,
+    help: 'The shape of the front glass. It bends mask and picture alike.',
+    controls: [
+      range('curvePct', 'Curvature', 35, 0, 100, 1, '%'),
+      range('cornerPct', 'Round corners', 35, 0, 100, 1, '%'),
+    ],
+  },
+  {
+    section: 'tube', id: 'geometry', title: 'Geometry', on: false,
+    help: 'Errors of the magnetic deflection. The values that appear first are those of a tired set. A crosshatch such as the PM5544 circle shows them best.',
+    controls: [
+      range('geoSides', 'Sides bent inwards', 3, -10, 10, 0.5, '%'),
+      range('geoEnds', 'Top and bottom bent inwards', 1.5, -10, 10, 0.5, '%'),
+      range('geoTrapezoid', 'Trapezoid', 1, -10, 10, 0.5, '%'),
+      range('geoSkew', 'Parallelogram', 0.5, -10, 10, 0.5, '%'),
+      range('geoBow', 'Bow', 0.5, -10, 10, 0.5, '%'),
+      range('geoTilt', 'Tilt', 0.6, -5, 5, 0.1, '°'),
+      range('geoLinX', 'Uneven width', 2, -10, 10, 0.5, '%'),
+      range('geoLinY', 'Uneven height', 1.5, -10, 10, 0.5, '%'),
+      range('geoWidth', 'Width', 0, -10, 10, 0.5, '%'),
+      range('geoHeight', 'Height', 0, -10, 10, 0.5, '%'),
+    ],
+  },
+  {
+    section: 'tube', id: 'breathing', title: 'Breathing', on: false,
+    help: 'A weak high voltage. The picture grows when it gets brighter, and bright areas push out its edges.',
+    controls: [range('breathPct', 'Growth from black to white', 4, 0.5, 15, 0.5, '%')],
+  },
+  {
+    section: 'tube', id: 'convergence', title: 'Convergence', on: false,
+    help: 'The red, green and blue beams do not meet in one spot, so edges get coloured fringes. It is hardest to adjust in the corners.',
+    controls: [
+      range('convX', 'Red to blue, sideways', 0.2, -1, 1, 0.05, '%'),
+      range('convY', 'Red to blue, up and down', 0.15, -1, 1, 0.05, '%'),
+      range('convEdge', 'More towards the edges', 0.4, 0, 2, 0.05, '%'),
     ],
   },
   {
@@ -321,6 +375,37 @@ export function toDisplay(v: Values): DisplaySettings {
     scan: v['scan.on'] !== true ? 'off' : v.scanMode === 'interlaced' ? 'interlaced' : 'steady',
     strength: Number(v.scanStrength) / 100,
     afterglow: Number(v.afterglow) / 100,
+    tube: toTube(v),
+  };
+}
+
+function toTube(v: Values): TubeSettings {
+  /** Value of a control as a share, or 0 while its block is off. */
+  const share = (block: string, id: string, scale = 0.01) => (v[`${block}.on`] === true ? Number(v[id]) * scale : 0);
+  const geometry = (id: string) => share('geometry', id);
+  const { maskType } = v;
+  return {
+    brightness: Number(v.tubeLight) / 100,
+    mask: v['mask.on'] !== true ? 'none' : maskType === 'slots' || maskType === 'dots' ? maskType : 'stripes',
+    maskStrength: share('mask', 'maskPct'),
+    triads: Number(v.triads),
+    glow: share('glow', 'glowPct'),
+    curve: share('glass', 'curvePct', 0.0009),
+    corner: share('glass', 'cornerPct', 0.004),
+    width: geometry('geoWidth'),
+    height: geometry('geoHeight'),
+    sides: geometry('geoSides'),
+    ends: geometry('geoEnds'),
+    trapezoid: geometry('geoTrapezoid'),
+    parallelogram: geometry('geoSkew'),
+    bow: geometry('geoBow'),
+    tilt: share('geometry', 'geoTilt', 1),
+    linearityX: geometry('geoLinX'),
+    linearityY: geometry('geoLinY'),
+    breathing: share('breathing', 'breathPct'),
+    apartX: share('convergence', 'convX'),
+    apartY: share('convergence', 'convY'),
+    apartEdge: share('convergence', 'convEdge'),
   };
 }
 

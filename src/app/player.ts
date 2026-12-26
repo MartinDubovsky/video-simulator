@@ -1,5 +1,6 @@
 import { createChain } from '../gpu/chain';
 import type { Chain, DisplaySettings, MovingPicture, View } from '../gpu/chain';
+import { needsTube } from '../gpu/tube';
 import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
@@ -50,7 +51,9 @@ export interface PlayerStats {
 const MAX_PENDING = 2;
 const MAX_RESTARTS = 3;
 /** Limits the work on very large screens. */
-const MAX_WIDTH = 2560;
+const MAX_WIDTH = 3840;
+/** The same on a device that is too slow for the exact preview. */
+const FAST_WIDTH = 1920;
 /** Below this share of the wanted rate, the device counts as too slow. */
 const KEEPS_UP = 0.88;
 const RATE_WINDOW_MS = 2000;
@@ -119,17 +122,32 @@ export class Player {
   constructor(private readonly canvas: HTMLCanvasElement, private readonly deck: Deck, private options: PlayerOptions) {
     this.context = canvas.getContext('webgpu') as GPUCanvasContext;
     this.stage = document.createElement('canvas').getContext('2d')!;
-    new ResizeObserver(([entry]) => {
+    const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry!.contentRect;
       const scale = window.devicePixelRatio || 1;
-      this.screenSize = { width: Math.round(width * scale), height: Math.round(height * scale) };
+      // The exact number of pixels, or every line would be slightly blurred by another scaling. Not in Safari.
+      const exact = entry!.devicePixelContentBoxSize?.[0];
+      // Only a correction of the last pixel is believed: emulated screens report a wrong scale here.
+      const fits = exact && Math.abs(exact.inlineSize - width * scale) < 2 && Math.abs(exact.blockSize - height * scale) < 2;
+      this.screenSize = fits ? { width: exact.inlineSize, height: exact.blockSize }
+        : { width: Math.round(width * scale), height: Math.round(height * scale) };
       if (this.chain && this.processed >= 0) this.show(this.lastView);
-    }).observe(canvas);
+    });
+    try {
+      observer.observe(canvas, { box: 'device-pixel-content-box' });
+    } catch {
+      observer.observe(canvas);
+    }
   }
 
   async start(): Promise<void> {
     await this.openDevice();
     requestAnimationFrame(this.tick);
+  }
+
+  /** Size of the drawn picture in pixels. */
+  get drawnSize(): { width: number; height: number } {
+    return { width: this.canvas.width, height: this.canvas.height };
   }
 
   get playing(): boolean {
@@ -462,13 +480,13 @@ export class Player {
     });
   }
 
-  /** Scanlines need the real pixels of the screen. Otherwise one pixel per row is enough. */
+  /** Scanlines and everything else of a tube need the real pixels of the screen. Otherwise one pixel per row is enough. */
   private outputSize(): { width: number; height: number } {
     const { display } = this.options;
     const { std } = this.chain!;
     const { width, height } = this.screenSize;
-    if (display.scan !== 'off' && width > 0 && height > 0) {
-      const scale = Math.min(1, MAX_WIDTH / width);
+    if (needsTube(display.tube, display.scan) && width > 0 && height > 0) {
+      const scale = Math.min(1, (this.fast ? FAST_WIDTH : MAX_WIDTH) / width);
       return { width: Math.round(width * scale), height: Math.round(height * scale) };
     }
     const w = rasterWindow(std, display);

@@ -179,9 +179,39 @@ export const HELP: Record<string, HelpEntry> = {
     see: 'On the left the sync pulse and the coloured burst, at the top the vertical pulses.',
   },
   scan: {
-    signal: 'Decoded picture',
-    how: 'Draws each line as a stripe with a soft edge, wider where it is bright, in linear light and with unchanged total brightness.',
-    see: 'Best in full screen. There should be at least three screen pixels per line.',
+    signal: 'Light on the screen',
+    how: 'Draws each line as a stripe with a soft edge, wider where it is bright, in linear light. Interlaced puts the lines of the second field between those of the first.',
+    see: 'Best in full screen. There should be at least three screen pixels per line of a field; a 4K screen has seven.',
+  },
+  mask: {
+    signal: 'Light on the screen',
+    how: 'Three beams hit three phosphors through a mask: stripes with a wire grille (as in the Trinitron), slots in most later sets, or dots in early sets and monitors. The mask is fixed to the glass, the picture moves behind it.',
+    see: 'A white area up close consists of red, green and blue only. Fewer groups are a small or cheap tube.',
+  },
+  glow: {
+    signal: 'Light on the screen',
+    how: 'Part of the light is reflected inside the front glass and leaves it nearby. This is a wide blur of the picture, added after the mask.',
+    see: 'Titles on black, or the white parts of the circle card.',
+  },
+  glass: {
+    signal: 'Light on the screen',
+    how: 'The place on a curved surface is calculated for every pixel, for the mask and the picture.',
+    see: 'The edges of the picture bulge. This is the shape of the tube and no fault of the deflection.',
+  },
+  geometry: {
+    signal: 'Currents in the deflection coils',
+    how: 'For every pixel, the errors are taken back to find the part of the picture whose light lands there. Pincushion comes from the flat screen: the beam has a longer way to the corners. Uneven width comes from losses in the coil.',
+    see: 'The PM5544 circle: circles turn into eggs, squares at the edges get other sizes. With Like a TV, some errors hide behind the frame.',
+  },
+  breathing: {
+    signal: 'High voltage of the tube, about 25 kV',
+    how: 'Bright pictures need more beam current, and a weak supply drops. Slower electrons are deflected further. The effect is computed for every field, from the whole picture and from the brightness around each line.',
+    see: 'Cuts between dark and bright scenes, and the sides next to a bright title.',
+  },
+  convergence: {
+    signal: 'The three electron beams',
+    how: 'Red and blue are moved to opposite sides of green, further towards the corners.',
+    see: 'White lines on black in the middle of the circle card split into colours.',
   },
 };
 
