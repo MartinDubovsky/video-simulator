@@ -32,9 +32,8 @@ fn fullscreen(@builtin(vertex_index) i: u32) -> VertexOut {
   return VertexOut(vec4f(xy.x * 2 - 1, 1 - xy.y * 2, 0, 1), xy);
 }
 
-// The frame is first drawn once as a plain picture, one texture row per raster row, with a few rows to
-// spare above and below. Everything after that only reads this picture, at any screen size.
-const SPARE_ROWS = 4;
+// The frame is first drawn once as a plain picture in linear light, one texture row per raster row, with
+// some room around it. Everything after that only reads this picture, at any screen size.
 
 // Decoded colour at relative x on a row. Rows below 0 and above the picture lead into the vertical blanking.
 fn decoded(x: f32, row: i32) -> vec3f {
@@ -51,24 +50,34 @@ fn decoded(x: f32, row: i32) -> vec3f {
   let g = (c.x - 0.299 * r - 0.114 * b) / 0.587;
   let rgb = vec3f(r, g, b);
   let outside = x < 0 || x >= 1 || row < 0 || row >= i32(p.rows);
+  // A set blanks its beam outside the picture. Only the full view shows what is there.
+  if (outside && view.full == 0u) { return vec3f(0); }
   if (outside && view.reveal == 1u) { return (rgb - p.syncLevel) * 0.5; }
   return rgb;
 }
 
 @fragment
 fn rasterize(in: VertexOut) -> @location(0) vec4f {
-  let row = i32(view.row0) - SPARE_ROWS + i32(floor(in.position.y));
-  return vec4f(decoded(mix(view.x0, view.x1, in.uv.x), row), 1);
+  let row = i32(tube.kept.z) + i32(floor(in.position.y));
+  let rgb = decoded(mix(tube.kept.x, tube.kept.y, in.uv.x), row);
+  return vec4f(pow(clamp(rgb, vec3f(0), vec3f(1)), vec3f(2.2)), 1);
 }
 
 @group(0) @binding(7) var rasterPicture: texture_2d<f32>;
 
 fn raster(x: f32, row: i32) -> vec3f {
-  let v = (f32(row + SPARE_ROWS) - view.row0 + 0.5) / f32(textureDimensions(rasterPicture).y);
-  return textureSampleLevel(rasterPicture, originalSampler, vec2f((x - view.x0) / (view.x1 - view.x0), v), 0).rgb;
+  let v = (f32(row) - tube.kept.z + 0.5) / tube.kept.w;
+  return textureSampleLevel(rasterPicture, originalSampler, vec2f((x - tube.kept.x) / (tube.kept.y - tube.kept.x), v), 0).rgb;
 }
 
 fn firstParity() -> i32 { return i32(p.firstRow); }
+
+// Too few pixels per line would turn the stripes into moire, so they soften instead.
+fn beamBlur() -> f32 { return 0.12 * smoothstep(0.36, 0.6, 0.5 / view.pixelsPerRow); }
+fn beamWidth(light: vec3f, blur: f32) -> vec3f {
+  let narrow = mix(vec3f(0.15), vec3f(0.24), light);
+  return sqrt(pow(mix(vec3f(0.5), narrow, view.strength), vec3f(2)) + blur);
+}
 
 // The electron beam: every line of a field is a soft stripe that grows wider with brightness.
 // Stripes keep their energy, so the picture does not get darker. Works in linear light.
@@ -77,21 +86,18 @@ fn beam(x: f32, y: f32, second: bool) -> vec3f {
   let steady = view.scan == 1u;
   let grid = select(own, firstParity(), steady);
   let at = (y - 0.5 - f32(grid)) / 2.0;
-  // Too few pixels per line would turn the stripes into moire, so they soften instead.
-  let blur = 0.12 * smoothstep(0.36, 0.6, 0.5 / view.pixelsPerRow);
+  let blur = beamBlur();
   var sum = vec3f(0);
   for (var j = -1; j <= 1; j++) {
     let k = i32(round(at)) + j;
-    var c: vec3f;
+    var light: vec3f;
     if (steady && second) {
       // This field lies half a line off the steady stripes; its two neighbours meet in the middle.
-      c = (raster(x, 2 * k + grid - 1) + raster(x, 2 * k + grid + 1)) / 2.0;
+      light = (raster(x, 2 * k + grid - 1) + raster(x, 2 * k + grid + 1)) / 2.0;
     } else {
-      c = raster(x, 2 * k + own);
+      light = raster(x, 2 * k + own);
     }
-    let light = pow(clamp(c, vec3f(0), vec3f(1)), vec3f(2.2));
-    let narrow = mix(vec3f(0.15), vec3f(0.24), light);
-    let width = sqrt(pow(mix(vec3f(0.5), narrow, view.strength), vec3f(2)) + blur);
+    let width = beamWidth(light, blur);
     let d = at - f32(k);
     sum += light * exp(-d * d / (2.0 * width * width)) / (width * 2.5066283);
   }
@@ -107,26 +113,25 @@ fn display(in: VertexOut) -> @location(0) vec4f {
     let c = textureSampleLevel(original, originalSampler, uv, 0).rgb;
     return vec4f(select(vec3f(0), c, all(uv >= vec2f(0)) && all(uv < vec2f(1))), 1);
   }
-  if (view.scan > 0u) {
-    var light = beam(x, y, view.mode == 2u);
-    if (view.scan == 2u) {
-      light = (light + view.afterglow * beam(x, y, view.mode != 2u)) / (1.0 + view.afterglow);
-    }
-    return vec4f(pow(min(light, vec3f(1)), vec3f(1.0 / 2.2)), 1);
-  }
+  if (tube.on == 1u) { return vec4f(pow(onTube(in.uv), vec3f(1.0 / 2.2)), 1); }
+  return vec4f(pow(plain(x, y, view.full == 0u), vec3f(1.0 / 2.2)), 1);
+}
+
+// The picture without stripes. `limit` repeats the first and last row outside the picture.
+fn plain(x: f32, y: f32, limit: bool) -> vec3f {
   if (view.mode == 0u) {
     // With one pixel per row this picks exactly that row; larger targets blend neighbours.
     var r = y - 0.5;
-    if (view.full == 0u) { r = clamp(r, 0.0, f32(p.rows - 1u)); }
+    if (limit) { r = clamp(r, 0.0, f32(p.rows - 1u)); }
     let row = i32(floor(r + 1e-3));
-    return vec4f(mix(raster(x, row), raster(x, row + 1), max(r - f32(row), 0.0)), 1);
+    return mix(raster(x, row), raster(x, row + 1), max(r - f32(row), 0.0));
   }
   // One field: blend its two nearest lines, half a frame line apart from the other field.
   let parity = select(1 - firstParity(), firstParity(), view.mode == 1u);
   var k = (y - 0.5 - f32(parity)) / 2.0;
-  if (view.full == 0u) { k = clamp(k, 0.0, f32(p.rows / 2u - 1u)); }
+  if (limit) { k = clamp(k, 0.0, f32(p.rows / 2u - 1u)); }
   let row = i32(floor(k)) * 2 + parity;
   let last = i32(p.rows) - 2 + parity;
-  let next = select(min(row + 2, last), row + 2, view.full == 1u);
-  return vec4f(mix(raster(x, row), raster(x, next), fract(k)), 1);
+  let next = select(row + 2, min(row + 2, last), limit);
+  return mix(raster(x, row), raster(x, next), fract(k));
 }

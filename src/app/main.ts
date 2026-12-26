@@ -393,6 +393,7 @@ function updateVisibility(): void {
     ['tape', values['tape.on'] === true],
     ['impairments', BLOCKS.some((b) => b.section === 'impairments' && values[`${b.id}.on`] === true)],
     ['channel', values['channel.on'] === true],
+    ['tube', BLOCKS.some((b) => b.section === 'tube' && values[`${b.id}.on`] === true)],
   ] as const) document.querySelector(`[data-tab=${tab}]`)!.classList.toggle('active', on);
   // Points behind a stage that is switched off show the same as the one before.
   for (const [value, on] of [['tape', values['tape.on']], ['antenna', values['channel.on']], ['receiver', values['channel.on']]] as const) {
@@ -688,7 +689,7 @@ get('copy-status').addEventListener('click', async () => {
     `${rate.toFixed(1)} of ${wanted.toFixed(1)} frames/s, ${frameMs.toFixed(1)} ms per frame${fast ? ', fast' : ''}`,
     v ? `${describeVideo(v)} ${v.takeMs.toFixed(1)} ms each.` : 'No video.',
     `Screen ${innerWidth} × ${innerHeight} at ${devicePixelRatio}, ${screenRate.toFixed(1)} Hz`,
-    `${standard().name}, fields ${options().motion}, ${(wanted * 2).toFixed(1)} per second, scanlines ${options().display.scan}`,
+    `${standard().name}, fields ${options().motion}, ${(wanted * 2).toFixed(1)} per second, scanlines ${options().display.scan}, drawn ${player.drawnSize.width} × ${player.drawnSize.height}`,
   ].join('\n');
   const button = get('copy-status');
   try {
@@ -728,7 +729,7 @@ function renderHelp(): void {
     if (stage.probe) add('span', `Probe: ${stage.probe}`, 'where');
     return item;
   }));
-  const titles = { source: 'Source', encoder: 'Encoder', tape: 'VHS', impairments: 'Impairments', channel: 'TV channel', decoder: 'Decoder', display: 'Display' };
+  const titles = { source: 'Source', encoder: 'Encoder', tape: 'VHS', impairments: 'Impairments', channel: 'TV channel', decoder: 'Decoder', display: 'Display', tube: 'CRT' };
   get('help-entries').replaceChildren(...Object.entries(titles).flatMap(([section, title]) => {
     const blocks = BLOCKS.filter((b) => b.section === section && HELP[b.id]);
     return [

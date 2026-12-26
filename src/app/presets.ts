@@ -42,6 +42,17 @@ export const PRESETS: readonly Preset[] = [
     name: 'Pirate channel', note: 'A copy on the air at night',
     values: { ...tv, 'tape.on': true, generations: 2, wear: 45, 'channel.on': true, cnDb: 17, tuningMhz: 0.2 },
   },
+  {
+    name: 'Studio monitor', note: 'A fine tube, well adjusted',
+    values: { 'scan.on': true, scanMode: 'interlaced', 'mask.on': true, triads: 760, 'glow.on': true, glowPct: 3 },
+  },
+  {
+    name: 'Old television', note: 'Tired tube, crooked picture',
+    values: {
+      ...tv, 'channel.on': true, cnDb: 33, 'mask.on': true, maskType: 'slots', triads: 500, 'glow.on': true, glowPct: 9,
+      'glass.on': true, curvePct: 60, cornerPct: 45, 'geometry.on': true, 'breathing.on': true, 'convergence.on': true,
+    },
+  },
 ];
 
 /** Settings of a preset, with the source left as it is. */

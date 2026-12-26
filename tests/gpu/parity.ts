@@ -1,5 +1,7 @@
 import { PLAIN_DISPLAY, createChain } from '../../src/gpu/chain';
 import type { DisplaySettings, View } from '../../src/gpu/chain';
+import { PERFECT_TUBE } from '../../src/gpu/tube';
+import type { TubeSettings } from '../../src/gpu/tube';
 import type { ChainSettings } from '../../src/gpu/params';
 import { designFilters } from '../../src/signal/chain-filters';
 import { decodeFrame, toPicture } from '../../src/signal/decode';
@@ -52,6 +54,80 @@ async function readPicture(device: GPUDevice, texture: GPUTexture): Promise<Pict
   }
   const picture = { width, height, data };
   return { ...picture, image: toCanvas(picture).toDataURL() };
+}
+
+/** Checks the picture tube with a bright rectangle whose edges are easy to find. */
+async function checkTube(device: GPUDevice, std: Standard): Promise<Result> {
+  const settings: ChainSettings = {
+    encoder: ENCODER_DEFAULTS, tape: TAPE_DEFAULTS, impairments: NO_IMPAIRMENT, channel: CHANNEL_DEFAULTS, decoder: DECODER_DEFAULTS,
+  };
+  const chain = await createChain(device, std, 'rgba8unorm', settings);
+  const level = 0.6;
+  // It covers the middle 80 % in both directions.
+  const canvas = toCanvas(makePicture(SOURCE_WIDTH, std.activeRows, (x, y) => {
+    const v = Math.abs(x - 0.5) < 0.4 && Math.abs(y - 0.5) < 0.4 ? level : 0;
+    return [v, v, v];
+  }));
+  chain.capture(0, canvas);
+  chain.capture(1, canvas);
+  chain.process(0, settings);
+  const [width, height] = [1920, 1440];
+  const draw = async (tube: Partial<TubeSettings>, display: Partial<DisplaySettings> = {}) => {
+    const target = device.createTexture({
+      size: [width, height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    chain.show(target, 'woven', { ...PLAIN_DISPLAY, ...display, tube: { ...PERFECT_TUBE, ...tube } });
+    return readPicture(device, target);
+  };
+  const value = (p: Picture, x: number, y: number, c = 1) => p.data[(Math.floor(y) * width + Math.floor(x)) * 3 + c]!;
+  /** Place of the rectangle's edge from the middle, in half pictures, in the direction `dx`, `dy`. */
+  const edge = (p: Picture, dx: number, dy: number, away = 0, c = 1) => {
+    const size = dx ? width : height;
+    for (let i = size / 2 - 2; i > 0; i--) {
+      const x = dx ? width / 2 + dx * i : (0.5 + away / 2) * width;
+      const y = dy ? height / 2 + dy * i : (0.5 + away / 2) * height;
+      if (value(p, x, y, c) > level / 2) return (i / size) * 2;
+    }
+    return 0;
+  };
+  /** Average linear light of the three colours around the middle. */
+  const light = (p: Picture) => [0, 1, 2].map((c) => {
+    let sum = 0, n = 0;
+    for (let y = height * 0.35; y < height * 0.65; y++) for (let x = width * 0.35; x < width * 0.65; x++, n++) sum += value(p, x, y, c) ** 2.2;
+    return sum / n;
+  });
+
+  const plain = await draw({ corner: 0.001 });
+  const own = { x: edge(plain, 1, 0), y: edge(plain, 0, 1) };
+  const near = (got: number, wanted: number) => Math.abs(got - wanted);
+  const wide = await draw({ width: 0.05, height: -0.05 });
+  const pin = await draw({ sides: 0.08 });
+  const trapezoid = await draw({ trapezoid: 0.08 });
+  const tilt = await draw({ tilt: 2 });
+  const uneven = await draw({ linearityX: 0.06 });
+  const split = await draw({ apartX: 0.01 });
+  const breathing = await draw({ breathing: 0.1 });
+  const masks = await Promise.all((['stripes', 'slots', 'dots'] as const).map(async (mask) =>
+    light(await draw({ mask, maskStrength: 0.6, triads: 300 }))));
+  const glow = await draw({ glow: 0.2 });
+  const round = await draw({ corner: 0.3, curve: 0.05 });
+  const errors = {
+    plain: Math.max(near(own.x, 0.8), near(own.y, 0.8)),
+    size: Math.max(near(edge(wide, 1, 0), own.x * 1.05), near(edge(wide, 0, 1), own.y * 0.95)),
+    // Half way to the corner the sides are bent less than in the middle.
+    pincushion: Math.max(near(edge(pin, 1, 0), own.x * 0.92), near(edge(pin, 1, 0, 0.7), own.x * (1 - 0.08 * 0.51))),
+    trapezoid: Math.max(near(edge(trapezoid, 1, 0, 0.7), own.x * 1.056), near(edge(trapezoid, 1, 0, -0.7), own.x * 0.944)),
+    tilt: near(Math.abs(edge(tilt, 0, 1, 0.6) - edge(tilt, 0, 1, -0.6)), 2 * 0.6 * Math.tan((2 * Math.PI) / 180) / 0.75),
+    uneven: near(edge(uneven, 1, 0) + edge(uneven, -1, 0), 2 * own.x),
+    convergence: near(edge(split, -1, 0, 0, 0) - edge(split, -1, 0, 0, 2), 0.02),
+    // The rectangle fills 64 % of the picture and 80 % of its lines, which is darker than the middle setting.
+    breathing: near(edge(breathing, 1, 0), own.x * (1 + 0.1 * (level ** 2.2 * (0.65 * 0.64 + 0.35 * 0.8) - 0.3))),
+    mask: Math.max(...masks.flat().map((v) => Math.abs(v / light(plain)[1]! - 1))),
+    glow: value(glow, width * 0.92, height / 2) > 0.02 && value(glow, width * 0.92, height / 2) < level / 2 ? 0 : 1,
+    corner: value(round, 3, 3),
+  };
+  chain.destroy();
+  return { name: `${std.name} tube`, errors, finite: true, image: pin.image };
 }
 
 /** Checks the drawing options on a grey picture, where the expected values are simple. */
@@ -204,7 +280,10 @@ async function run(): Promise<{ results: Result[]; stages: StageResult[] }> {
     });
     chain.destroy();
   }
-  for (const std of [PAL, NTSC]) results.push(await checkDisplay(device, std));
+  for (const std of [PAL, NTSC]) {
+    results.push(await checkDisplay(device, std));
+    results.push(await checkTube(device, std));
+  }
   const tape = { ...TAPE_DEFAULTS, on: true };
   const channel = { ...CHANNEL_DEFAULTS, on: true, carrierToNoise: 30 };
   results.push(
