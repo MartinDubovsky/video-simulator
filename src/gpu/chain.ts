@@ -22,6 +22,7 @@ import encodeShader from './shaders/encode.wgsl?raw';
 import impairShader from './shaders/impair.wgsl?raw';
 import syncShader from './shaders/sync.wgsl?raw';
 import tapeShader from './shaders/tape.wgsl?raw';
+import stripShader from './shaders/strip.wgsl?raw';
 import videoShader from './shaders/video.wgsl?raw';
 import type { Fit } from '../app/source';
 
@@ -110,11 +111,14 @@ export interface Chain {
    * Takes the current picture straight from a video: for a field, or to keep it in a slot for later.
    * `shift` moves it down by rows. Fails where the browser cannot hand a video to the GPU.
    */
-  captureVideo(to: 0 | 1 | 'both' | { slot: number }, picture: MovingPicture, fit: Fit, shift?: number): void;
+  captureVideo(to: 0 | 1 | 'both' | { slot: number; small?: boolean }, picture: MovingPicture, fit: Fit, shift?: number): void;
   /** The source picture of one field as RGBA bytes, `SOURCE_WIDTH` × the active rows. */
   readPicture(field?: 0 | 1): Promise<Uint8Array>;
-  /** Puts both fields together from rows of pictures kept in slots. */
-  compose(strips: { slot: number; from: number; to: number }[]): void;
+  /**
+   * Puts both fields together from rows of pictures kept in slots. Small slots are a separate set with a
+   * quarter of the pixels: enough for what is left of a searching recorder's picture.
+   */
+  compose(strips: { slot: number; from: number; to: number }[], small?: boolean): void;
   /** Picture of the recorder's display, as large as the source pictures. Used while `tape.osd` is on. */
   setDisplay(source: HTMLCanvasElement): void;
   /**
@@ -369,8 +373,15 @@ export async function createChain(
     vertex: { module: videoModule, entryPoint: 'corner' },
     fragment: { module: videoModule, entryPoint: 'takePicture', targets: [{ format: 'rgba8unorm' }] },
   });
+  const stripModule = device.createShaderModule({ code: stripShader });
+  const stripPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: stripModule, entryPoint: 'corner' },
+    fragment: { module: stripModule, entryPoint: 'enlarge', targets: [{ format: 'rgba8unorm' }] },
+  });
   const fitBuffer = uniform(64);
   const slots: GPUTexture[] = [];
+  const smallSlots: { texture: GPUTexture; group: GPUBindGroup }[] = [];
 
   /** The last frame had two sound carriers. */
   let second = false;
@@ -407,18 +418,31 @@ export async function createChain(
       device.queue.copyExternalImageToTexture({ source }, { texture: osd }, [SOURCE_WIDTH, std.activeRows]);
     },
     captureVideo(to, picture, fit, shift = 0) {
-      const size = [SOURCE_WIDTH, std.activeRows];
-      const slot = typeof to === 'object' ? to.slot : undefined;
-      if (slot !== undefined) slots[slot] ??= device.createTexture({ size, format: 'rgba8unorm', usage: pictureUsage });
-      const target = slot !== undefined ? slots[slot]! : pictures[to === 1 ? 1 : 0];
+      const small = typeof to === 'object' && to.small === true;
+      const size: [number, number] = small ? [SOURCE_WIDTH / 2, Math.ceil(std.activeRows / 2)] : [SOURCE_WIDTH, std.activeRows];
+      const kept = () => device.createTexture({ size, format: 'rgba8unorm', usage: pictureUsage });
+      let target = pictures[to === 1 ? 1 : 0];
+      if (small) {
+        if (!smallSlots[to.slot]) {
+          const texture = kept();
+          const group = device.createBindGroup({
+            layout: stripPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: sampler }],
+          });
+          smallSlots[to.slot] = { texture, group };
+        }
+        target = smallSlots[to.slot]!.texture;
+      } else if (typeof to === 'object') {
+        target = slots[to.slot] ??= kept();
+      }
       const { source: s, target: t } = fit;
       // The sampler reads two pixels at once, so one reading per two pixels is enough.
       const taps = (pixels: number, share: number, goal: number, points: number) =>
         Math.min(4, Math.max(1, Math.ceil((pixels * share) / (goal * points) / 2)));
       device.queue.writeBuffer(fitBuffer, 0, new Float32Array([
         s.x, s.y, s.width, s.height, t.x, t.y, t.width, t.height,
-        taps(picture.width, s.width, t.width, SOURCE_WIDTH), taps(picture.height, s.height, t.height, std.activeRows),
-        shift, std.activeRows,
+        taps(picture.width, s.width, t.width, size[0]), taps(picture.height, s.height, t.height, size[1]),
+        shift, size[1],
       ]));
       device.queue.writeBuffer(fitBuffer, 48, new Uint32Array([picture.rotation / 90]));
       const encoder = device.createCommandEncoder();
@@ -456,8 +480,26 @@ export async function createChain(
       staging.destroy();
       return bytes;
     },
-    compose(strips) {
+    compose(strips, small) {
       const encoder = device.createCommandEncoder();
+      if (small) {
+        for (const picture of pictures) {
+          const render = encoder.beginRenderPass({
+            colorAttachments: [{ view: picture.createView(), loadOp: 'load', storeOp: 'store' }],
+          });
+          render.setPipeline(stripPipeline);
+          for (const { slot, from, to } of strips) {
+            const kept = smallSlots[slot];
+            if (!kept || to <= from) continue;
+            render.setScissorRect(0, from, SOURCE_WIDTH, to - from);
+            render.setBindGroup(0, kept.group);
+            render.draw(3);
+          }
+          render.end();
+        }
+        device.queue.submit([encoder.finish()]);
+        return;
+      }
       for (const { slot, from, to } of strips) {
         const texture = slots[slot];
         if (!texture) continue;
@@ -623,7 +665,7 @@ export async function createChain(
       raster?.texture.destroy();
       clock?.destroy();
       clockBuffer?.destroy();
-      [...buffers, params, viewBuffer, fitBuffer, osd, ...pictures, ...slots].forEach((r) => r.destroy());
+      [...buffers, params, viewBuffer, fitBuffer, osd, ...pictures, ...slots, ...smallSlots.map((s) => s.texture)].forEach((r) => r.destroy());
     },
   };
 }

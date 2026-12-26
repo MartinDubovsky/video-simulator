@@ -3,6 +3,7 @@ import type { Chain, ProbePoint } from '../gpu/chain';
 import { complexSpectrum, spectrum } from '../probes/analysis';
 import { drawCarrier, drawLine, drawSpectrum, drawVectors } from '../probes/draw';
 import { colorBars, frequencySweep, zonePlate } from '../signal/picture';
+import { circleCard, smpteBars } from '../signal/test-cards';
 import { NTSC, PAL, lineStart } from '../signal/standards';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
@@ -41,7 +42,7 @@ const video = get<HTMLVideoElement>('video');
 const readout = get('readout');
 const pointSelect = get<HTMLSelectElement>('point');
 
-const PATTERNS = { bars: colorBars, sweep: frequencySweep, rings: zonePlate };
+const PATTERNS = { bars: colorBars, smpte: smpteBars, circle: circleCard, sweep: frequencySweep, rings: zonePlate };
 type PatternName = keyof typeof PATTERNS;
 type Probe = 'none' | 'line' | 'spectrum' | 'vectors';
 

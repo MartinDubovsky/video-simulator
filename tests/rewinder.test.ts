@@ -5,8 +5,8 @@ import { SearchHistory } from '../src/app/search-history';
 
 afterEach(() => vi.useRealTimers());
 
-/** A video of 60 pictures/s with a key picture every `group` seconds, on a device that needs `ms` per picture. */
-function video(group: number, ms: number) {
+/** A video with a key picture every `group` seconds, on a device that needs `ms` per picture. */
+function video(group: number, ms: number, fps = 60) {
   const log = { decoded: 0, active: 0, most: 0 };
   const reader: GroupReader = {
     async before(time) {
@@ -14,13 +14,14 @@ function video(group: number, ms: number) {
       const start = Math.floor((time - 1e-6) / group) * group;
       return {
         start,
-        length: Math.round((time - start) * 60),
-        async decode(count, want, take) {
+        async decode({ until, sparse, want, take, running }) {
           log.most = Math.max(log.most, ++log.active);
-          for (let i = 0; i < count; i++) {
+          for (let i = 0; start + i / fps <= until + 1e-6 && running(); i++) {
+            // Two of three pictures can be left out.
+            if (sparse && i % 3 !== 0) continue;
             await new Promise((done) => setTimeout(done, ms));
             log.decoded++;
-            const at = start + i / 60;
+            const at = start + i / fps;
             if (want(at)) take({ time: at, image: undefined as never, width: 16, height: 9, rotation: 0 });
           }
           log.active--;
@@ -32,25 +33,27 @@ function video(group: number, ms: number) {
   return { reader, log };
 }
 
-/** Rewinds from `from` seconds at 7 times the speed and notes what is shown at 50 fields a second. */
-async function rewind(group: number, ms: number, from = 30) {
+/** Rewinds and notes what is shown at 50 fields a second. */
+async function rewind(group: number, ms: number, { from = 60, rate = 7, fps = 60 } = {}) {
   vi.useFakeTimers();
-  const { reader, log } = video(group, ms);
+  const { reader, log } = video(group, ms, fps);
   const rewinder = new Rewinder(reader);
   const kept = new SearchHistory(REWIND_SLOTS);
   const slots = new Map<number, number>();
   const begin = performance.now();
-  const position = () => Math.max(0, from - (7 * (performance.now() - begin)) / 1000);
-  rewinder.start(position, () => 7, ({ time }) => slots.set(kept.add(-time), time));
+  const position = () => Math.max(0, from - (rate * (performance.now() - begin)) / 1000);
+  rewinder.start({
+    position, rate: () => rate, take: ({ time }) => slots.set(kept.add(-time, true), time), done: () => kept.reveal(),
+  });
   const shown: { wanted: number; time: number }[] = [];
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 400; i++) {
     await vi.advanceTimersByTimeAsync(20);
     if (kept.empty) continue;
-    const [strip] = kept.choose([{ from: 0, to: 576, height: 1 }], 0.14, -position());
+    const [strip] = kept.choose([{ from: 0, to: 576, height: 1 }], rate / 50, -position());
     shown.push({ wanted: position(), time: slots.get(strip!.slot)! });
   }
   rewinder.stop();
-  const settled = shown.slice(40);
+  const settled = shown.slice(60);
   const changes = settled.filter((s, i) => i > 0 && s.time !== settled[i - 1]!.time).length;
   return {
     log,
@@ -69,16 +72,17 @@ describe('rewinding', () => {
   });
 
   it('shows fewer pictures on a slow device, but keeps up with the tape', async () => {
-    const r = await rewind(1, 12);
+    const r = await rewind(1, 6);
     expect(r.backwards).toBe(true);
-    expect(r.perSecond).toBeGreaterThan(5);
+    expect(r.perSecond).toBeGreaterThan(8);
     expect(r.error).toBeLessThan(1.5);
   });
 
-  it('works with key pictures far apart', async () => {
-    const r = await rewind(5, 2);
-    expect(r.perSecond).toBeGreaterThan(5);
-    expect(r.error).toBeLessThan(3);
+  it.each([3, 5, 9])('stays smooth in a film with ten seconds between key pictures at %i times the speed', async (rate) => {
+    const r = await rewind(10.4, 2, { from: 90, rate, fps: 24 });
+    expect(r.backwards).toBe(true);
+    expect(r.perSecond).toBeGreaterThan(14);
+    expect(r.error).toBeLessThan(1);
   });
 
   it('never decodes two groups at once, also after quick changes', async () => {
@@ -86,7 +90,7 @@ describe('rewinding', () => {
     const { reader, log } = video(1, 5);
     const rewinder = new Rewinder(reader);
     for (let i = 0; i < 5; i++) {
-      rewinder.start(() => 20, () => 7, () => {});
+      rewinder.start({ position: () => 20, rate: () => 7, take: () => {}, done: () => {} });
       await vi.advanceTimersByTimeAsync(30);
       rewinder.stop();
     }

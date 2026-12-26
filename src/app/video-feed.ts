@@ -1,5 +1,6 @@
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, VideoSampleSink } from 'mediabunny';
 import type { InputVideoTrack, VideoSample } from 'mediabunny';
+import { Disposable } from './disposable';
 import { Rewinder } from './rewinder';
 import type { Group, GroupReader } from './rewinder';
 
@@ -195,40 +196,48 @@ async function groupReader(track: InputVideoTrack): Promise<GroupReader> {
   const config = await track.getDecoderConfig();
   const [width, height, rotation] = [await track.getDisplayWidth(), await track.getDisplayHeight(), await track.getRotation()];
   if (!config) throw new Error('This video cannot be decoded.');
+  const disposable = new Disposable(config);
   let decoder: VideoDecoder | undefined;
   let output: (image: VideoFrame) => void = (image) => image.close();
   let failure: ((error: Error) => void) | undefined;
   const ready = () => {
-    if (decoder?.state === 'configured') return decoder;
-    decoder = new VideoDecoder({ output: (image) => output(image), error: (error) => failure?.(error) });
-    decoder.configure(config);
+    if (!decoder || decoder.state === 'closed') {
+      decoder = new VideoDecoder({ output: (image) => output(image), error: (error) => failure?.(error) });
+    }
+    if (decoder.state === 'unconfigured') decoder.configure(config);
     return decoder;
   };
 
   return {
     async before(time) {
-      const last = time <= 0 ? null : await packets.getPacket(time - 1e-3);
+      const last = time <= 0 ? null : await packets.getPacket(time - 1e-3, { metadataOnly: true });
       const first = last && (await packets.getKeyPacket(last.timestamp, { verifyKeyPackets: true }));
-      if (!last || !first) return undefined;
-      const list = [first];
-      // The order in the file is that of decoding, so the last one needed may come before others.
-      while (list.at(-1)!.sequenceNumber < last.sequenceNumber) {
-        const next = await packets.getNextPacket(list.at(-1)!);
-        if (!next) break;
-        list.push(next);
-      }
+      if (!first) return undefined;
       return {
         start: first.timestamp,
-        length: list.length,
-        async decode(count, want, take) {
+        async decode({ until, sparse, want, take, running }) {
+          // The order in the file is that of decoding, so this one may come before others that are earlier.
+          const goal = await packets.getPacket(Math.max(until, first.timestamp), { metadataOnly: true });
           const active = ready();
           output = (image) => {
             const at = image.timestamp / 1e6;
-            if (at >= first.timestamp - 1e-4 && want(at)) take({ time: at, image, width, height, rotation });
+            if (running() && at >= first.timestamp - 1e-4 && want(at)) take({ time: at, image, width, height, rotation });
             image.close();
           };
           const broken = new Promise<never>((_, reject) => (failure = reject));
-          for (const packet of list.slice(0, count)) active.decode(packet.toEncodedVideoChunk());
+          broken.catch(() => {});
+          for await (const packet of packets.packets(first)) {
+            if (!running()) return active.state === 'configured' ? active.reset() : undefined;
+            if (packet.sequenceNumber > (goal ?? first).sequenceNumber) break;
+            if (packet !== first && sparse && disposable.test(packet.data)) continue;
+            active.decode(packet.toEncodedVideoChunk());
+            while (active.decodeQueueSize > QUEUE) {
+              await Promise.race([broken, new Promise((done) => {
+                active.addEventListener('dequeue', done, { once: true });
+                setTimeout(done, 20); // where the event is missing
+              })]);
+            }
+          }
           await Promise.race([active.flush(), broken]);
         },
       } satisfies Group;
@@ -239,3 +248,6 @@ async function groupReader(track: InputVideoTrack): Promise<GroupReader> {
     },
   };
 }
+
+/** Packets that wait in front of the decoder, so that it never runs dry and can still be stopped quickly. */
+const QUEUE = 8;

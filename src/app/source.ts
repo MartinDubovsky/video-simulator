@@ -68,12 +68,15 @@ export function drawFitted(ctx: CanvasRenderingContext2D | OffscreenCanvasRender
 
 export function patternSource(p: Picture): Source {
   // Reported as 4:3, because pattern pixels are not square.
-  const flat = document.createElement('canvas');
-  flat.width = 1280;
-  flat.height = 960;
   const element = toCanvas(p);
-  flat.getContext('2d')!.drawImage(element, 0, 0, 1280, 960);
-  return { element: flat, size: () => ({ width: 1280, height: 960 }), dispose() {} };
+  const [sx, sy] = [p.width / 1280, p.height / 960];
+  return {
+    element,
+    size: () => ({ width: 1280, height: 960 }),
+    // Straight from the original, so that every row of the pattern stays a row of the picture.
+    draw: (ctx, x, y, w, h, ...goal) => ctx.drawImage(element, x * sx, y * sy, w * sx, h * sy, ...goal),
+    dispose() {},
+  };
 }
 
 const once = (target: EventTarget, good: string, bad: string): Promise<void> =>
