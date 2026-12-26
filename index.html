@@ -115,7 +115,9 @@
             <label class="open">Open a video or photo<input id="file" type="file" accept="video/*,image/*" /></label>
             <p class="note">It stays on this device.</p>
             <div class="patterns">
-              <button type="button" data-pattern="bars">Colour bars</button>
+              <button type="button" data-pattern="bars">Colour bars (EBU)</button>
+              <button type="button" data-pattern="smpte">SMPTE bars</button>
+              <button type="button" data-pattern="circle">PM5544 circle</button>
               <button type="button" data-pattern="sweep">Frequency sweep</button>
               <button type="button" data-pattern="rings">Rings</button>
             </div>
@@ -210,6 +212,19 @@
         <h3>Every setting and its signal</h3>
         <p>A dot marks what is in use now.</p>
         <div id="help-entries"></div>
+        <h3>What the test cards show</h3>
+        <p>
+          <strong>SMPTE bars:</strong> the short blue row checks colour with only the blue beam on. −I and +Q lie on the
+          axes of NTSC colour: look at them with the Vectors probe. Of the three dark stripes at the bottom right, only
+          the brightest should be visible.
+        </p>
+        <p>
+          <strong>PM5544 circle</strong>, from top to bottom: black on white for smearing, a 250 kHz square wave for
+          ringing, colour bars, lines for convergence and interlace, gratings up to 4.8 MHz (4 MHz in NTSC) for
+          bandwidth and false colour, six grey steps, a needle for echoes, and red on yellow for late colour. The
+          striped columns at the sides hold opposite colours in neighbouring lines: a PAL delay line turns them grey.
+          It is drawn after published descriptions, so details differ from the original generator.
+        </p>
         <h3>What is simplified</h3>
         <p>
           Digital stereo (NICAM) is missing, and the compander of American stereo is simpler than the real one. Colour on tape is calculated without its low carrier, which gives the same result for a linear

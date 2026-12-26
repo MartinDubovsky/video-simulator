@@ -87,6 +87,24 @@ async function run(): Promise<Record<string, boolean> | undefined> {
     const other = await chain.readPicture(0);
     results[`${width} × ${height}, search`] = close(row(both, 199), row(first, 199)) && close(row(both, 200), row(other, 200));
   }
+  // For rewinding, more pictures are kept in a smaller size.
+  {
+    const [width, height] = [1280, 720];
+    const video = await drawnVideo(device, width, height);
+    if (!video) return undefined;
+    const picture = { image: video, width, height, rotation: 0 };
+    chain.captureVideo({ slot: 3, small: true }, picture, fitTo43(width, height, 'crop'));
+    chain.captureVideo({ slot: 5, small: true }, picture, fitTo43(width, height, 'letterbox'));
+    chain.compose([{ slot: 3, from: 0, to: 300 }, { slot: 5, from: 300, to: rows }], true);
+    const taken = await chain.readPicture(1);
+    const expected = new Uint8Array(taken.length);
+    for (const [mode, from, to] of [['crop', 0, 300], ['letterbox', 300, rows]] as const) {
+      chain.captureVideo(0, picture, fitTo43(width, height, mode));
+      expected.set((await chain.readPicture(0)).subarray(from * SOURCE_WIDTH * 4, to * SOURCE_WIDTH * 4), from * SOURCE_WIDTH * 4);
+    }
+    results['small pictures for rewinding'] =
+      samePicture(coarse(expected, SOURCE_WIDTH, rows), coarse(taken, SOURCE_WIDTH, rows)) === true;
+  }
   // Phones store upright videos lying on their side, with a note to turn them.
   for (const rotation of [90, 180, 270]) {
     const [width, height] = rotation === 180 ? [640, 360] : [360, 640];

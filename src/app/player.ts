@@ -313,7 +313,7 @@ export class Player {
     const seconds = Math.max(this.processed, 0) / std.frameRate;
     const during = Math.abs(tape.rate) / (std.frameRate * 2);
     const strips = this.reverse.choose(searchStrips(std, tape, seconds), during, -this.deck.position);
-    this.chain!.compose(strips);
+    this.chain!.compose(strips, true);
     return strips.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a)).slot;
   }
 
@@ -333,9 +333,14 @@ export class Player {
     this.reverse.clear();
     rewinder?.stop();
     if (!this.rewinding || !rewinder) return;
-    rewinder.start(() => deck.position, () => Math.abs(deck.rate), (picture) => {
-      const fit = fitTo43(picture.width, picture.height, this.options.fit);
-      chain!.captureVideo({ slot: this.reverse.add(-picture.time) }, picture, fit);
+    rewinder.start({
+      position: () => deck.position,
+      rate: () => Math.abs(deck.rate),
+      take: (picture) => {
+        const fit = fitTo43(picture.width, picture.height, this.options.fit);
+        chain!.captureVideo({ slot: this.reverse.add(-picture.time, true), small: true }, picture, fit);
+      },
+      done: () => this.reverse.reveal(),
     });
   }
 
