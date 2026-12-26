@@ -6,7 +6,7 @@ import { soundOffset, soundPhaseStep } from '../signal/sound';
 import type { Standard } from '../signal/standards';
 import { syncWindow } from '../signal/sync';
 import { tapeNoise } from '../signal/tape';
-import { SOUND_LEVEL, modulation, tapeCarrier } from '../signal/wide-filters';
+import { SECOND_LEVEL, SOUND_LEVEL, hasSecondCarrier, modulation, tapeCarrier } from '../signal/wide-filters';
 
 export interface ChainSettings {
   encoder: EncoderSettings;
@@ -31,6 +31,7 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
   const noise = tapeNoise(t);
   const { blanking, depth } = modulation(std);
   const sound = soundPhaseStep(std, c, frame);
+  const second = soundPhaseStep(std, c, frame, true);
   const echo = 2 * Math.PI * (c.echoPhase / 360 + ((c.echoDrift * frame) / std.frameRate) % 1);
   const carrier = phaseStep(i.carrierHz, std);
   const hum = phaseStep(i.humHz, std);
@@ -106,6 +107,10 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
     soundLevel: ['f32', SOUND_LEVEL],
     soundStep: ['u32', sound.step],
     soundStart: ['u32', sound.start],
+    // 0 without a second carrier.
+    secondLevel: ['f32', hasSecondCarrier(std, c) ? SECOND_LEVEL : 0],
+    secondStep: ['u32', second.step],
+    secondStart: ['u32', second.start],
     soundOffset: ['u32', soundOffset(std, frame)],
     radioDelay: ['i32', Math.round(c.echoDelay * std.sampleRate)],
     radioEchoCos: ['f32', c.echoGain * Math.cos(echo)],

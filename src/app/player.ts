@@ -4,12 +4,14 @@ import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
 import { rasterWindow } from '../signal/window';
+import type { Carriers } from '../signal/sound';
 import { searchStrips } from '../signal/head-path';
 import { FieldClock, planField, previewPlan } from './clock';
 import type { PreviewPlan } from './clock';
 import type { Deck } from './deck';
 import { Osd, osdText } from './osd';
 import type { OsdSettings } from './osd';
+import { REWIND_SLOTS } from './rewinder';
 import { SearchHistory } from './search-history';
 import { drawFitted, fitTo43 } from './source';
 import type { FitMode, Source } from './source';
@@ -62,8 +64,8 @@ export class Player {
   onError: (message: string) => void = () => {};
   /** Sound that travels with the picture. Only asked while time is running. */
   sound: {
-    advance(std: Standard, frame: number, settings: ChainSettings): Float32Array | undefined;
-    finish(chain: Chain, frame: number, phase: Float32Array | undefined): void;
+    advance(std: Standard, frame: number, settings: ChainSettings): Carriers | undefined;
+    finish(chain: Chain, frame: number, phase: Carriers | undefined): void;
   } | undefined;
   /** Called once when the device turns out too slow for the current settings. `fast` = with one field as well. */
   onSlow: (stats: PlayerStats) => void = () => {};
@@ -75,6 +77,9 @@ export class Player {
   /** When to compare the direct way from video to GPU with the canvas. */
   private checkAt = 0;
   private readonly history = new SearchHistory();
+  /** Pictures for rewinding, by their moment in the video, counted backwards. */
+  private readonly reverse = new SearchHistory(REWIND_SLOTS);
+  private rewinding = false;
   private readonly osd = new Osd();
 
   private device: GPUDevice | undefined;
@@ -101,7 +106,7 @@ export class Player {
   /** Start of the sound, which keeps the exact time of the standard. */
   private soundEpoch = performance.now();
   private soundFrame = -1;
-  private soundPhase: Float32Array | undefined;
+  private soundPhase: Carriers | undefined;
   /** Moments of the last pictures, and since when they count. */
   private times: number[] = [];
   private since = performance.now();
@@ -181,6 +186,7 @@ export class Player {
   setSource(source: Source): void {
     this.source = source;
     this.history.clear();
+    this.stopRewind();
     this.checkAt = 0;
     this.meter.watch(source.video);
     this.dirty = true;
@@ -265,6 +271,7 @@ export class Player {
       this.chain = chain;
       this.osd.forget();
       this.history.clear();
+      this.stopRewind();
       this.captured = this.processed = this.field = this.soundFrame = -1;
       this.restartClock();
       this.pending = 0;
@@ -283,11 +290,53 @@ export class Player {
     if (!this.source || !this.chain) return;
     const begin = performance.now();
     const { video, feed } = this.source;
+    if (this.deck.ownRewind) {
+      const slot = this.captureReverse();
+      if (slot !== undefined) this.meter.taken(performance.now() - begin, slot);
+      return;
+    }
     const own = feed && this.deck.feedTime !== undefined;
     const frame = own ? feed.at(this.momentOf(field)) : undefined;
     if (own && !frame) return; // nothing decoded yet, the last picture stays
     if (!(video && this.meter.direct && this.captureDirect(field, frame))) this.captureThroughCanvas(field, frame);
     this.meter.taken(performance.now() - begin, frame?.time);
+  }
+
+  /**
+   * Puts the picture together from what the rewinder has decoded. Until it has something, the last one stays.
+   * Returns the slot of the largest part.
+   */
+  private captureReverse(): number | undefined {
+    if (this.reverse.empty) return undefined;
+    const { std } = this.options;
+    const { tape } = this.settings;
+    const seconds = Math.max(this.processed, 0) / std.frameRate;
+    const during = Math.abs(tape.rate) / (std.frameRate * 2);
+    const strips = this.reverse.choose(searchStrips(std, tape, seconds), during, -this.deck.position);
+    this.chain!.compose(strips);
+    return strips.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a)).slot;
+  }
+
+  /** Its pictures belong to one chain and one video. It starts again by itself with the next refresh. */
+  private stopRewind(): void {
+    this.source?.feed?.rewinder?.stop();
+    this.reverse.clear();
+    this.rewinding = false;
+  }
+
+  /** Starts and stops decoding backwards along with the recorder. */
+  private followRewind(): void {
+    const { deck, chain } = this;
+    if (deck.rewinding === this.rewinding) return;
+    this.rewinding = deck.rewinding;
+    const rewinder = this.source?.feed?.rewinder;
+    this.reverse.clear();
+    rewinder?.stop();
+    if (!this.rewinding || !rewinder) return;
+    rewinder.start(() => deck.position, () => Math.abs(deck.rate), (picture) => {
+      const fit = fitTo43(picture.width, picture.height, this.options.fit);
+      chain!.captureVideo({ slot: this.reverse.add(-picture.time) }, picture, fit);
+    });
   }
 
   /**
@@ -464,6 +513,7 @@ export class Player {
     if (!this.chain || !this.source) return;
     const { std, display } = this.options;
     this.deck.tick();
+    this.followRewind();
     const { settings } = this;
     const field = this.clock.tick(now, std.frameRate * 2, this.options.follow && !this.tight);
 
@@ -476,7 +526,7 @@ export class Player {
       return;
     }
 
-    if (settings.tape.on && Math.abs(settings.tape.rate) > 1 && this.deck.hasVideo) {
+    if (settings.tape.on && Math.abs(settings.tape.rate) > 1 && this.deck.hasVideo && !this.deck.ownRewind) {
       const { video } = this.source;
       if (video && this.meter.direct && video.readyState >= 2) {
         const picture = fromElement(video);

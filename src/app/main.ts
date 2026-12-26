@@ -178,8 +178,13 @@ document.addEventListener('visibilitychange', () => {
 
 // ---- Video recorder ----
 
-const showDeck = (mode: DeckMode) => document.querySelectorAll<HTMLElement>('[data-deck]').forEach((button) =>
-  button.setAttribute('aria-pressed', String(button.dataset.deck === mode)));
+const showDeck = (mode: DeckMode) => document.querySelectorAll<HTMLElement>('[data-deck]').forEach((button) => {
+  const active = button.dataset.deck === mode;
+  button.setAttribute('aria-pressed', String(active));
+  // The speed of a search stands on its button.
+  if (active && Math.abs(deck.rate) > 1) button.dataset.speed = `${Math.abs(deck.rate)}×`;
+  else delete button.dataset.speed;
+});
 deck.onChange = (mode) => {
   showDeck(mode);
   player?.refresh();
@@ -189,9 +194,7 @@ document.querySelectorAll<HTMLElement>('[data-deck]').forEach((button) =>
   button.addEventListener('click', async () => {
     const mode = button.dataset.deck as DeckMode;
     try {
-      // Play pressed again brings the display back, as on a real recorder.
-      if (mode === 'play' && deck.mode === 'play') deck.touch();
-      else await deck.set(mode);
+      await deck.press(mode);
       if (!player?.playing) await setPlaying(true);
     } catch {
       say('The browser could not change the speed of this video.');
@@ -260,12 +263,7 @@ let lastOsd: string | undefined = JSON.stringify(toOsd(values));
 
 function applyValues(): void {
   sound.tone = values['tone.on'] === true;
-  const rate = Number(values.searchRate);
-  if (rate !== deck.searchRate) {
-    deck.searchRate = rate;
-    // A search that is going on continues at the new speed.
-    if (Math.abs(deck.rate) > 1) void deck.setRunning(player?.playing ?? false).catch(() => {});
-  }
+  deck.topRate = Number(values.topSearch);
   // Without a tape there is nothing to operate.
   if (values['tape.on'] !== true) void deck.set('play').catch(() => {});
   const osd = JSON.stringify(toOsd(values));
@@ -829,6 +827,7 @@ async function readProbe(chain: Chain): Promise<void> {
     timing.verticalLock ? 'Sync locked' : 'Sync lost',
     timing.color ? 'colour on' : 'colour off',
     `gain ${timing.gain.toFixed(2)}×`,
+    ...(sound.stereo === undefined ? [] : [sound.stereo ? 'stereo' : 'mono']),
     player?.playing ? `${Math.min(player.stats.rate, std.frameRate).toFixed(0)} frames/s` : 'frozen',
   ].join(' · ');
 }
@@ -855,7 +854,7 @@ function onFrame(chain: Chain): void {
 // ---- Start ----
 
 async function start(): Promise<void> {
-  deck.searchRate = Number(values.searchRate);
+  deck.topRate = Number(values.topSearch);
   renderControls();
   renderPresets();
   const stored = recall<{ gpu: string; results: Measurement[] } | null>('benchmark', null);

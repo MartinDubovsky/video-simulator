@@ -50,7 +50,7 @@ export const HELP: Record<string, HelpEntry> = {
   },
   deck: {
     signal: `${LUMA_FM}: its strength along the path of the heads`,
-    how: 'Tracks lie side by side, one field each, written alternately by two heads with differently tilted gaps. A head reads only tracks of its own tilt. When the tape stands or runs fast, the head crosses tracks, and in between only noise is left. At 7× it crosses 6 tracks forwards and 8 backwards, which makes 3 and 4 bars. Each strip between them comes from another moment. The sound is muted, as in real recorders.',
+    how: 'Tracks lie side by side, one field each, written alternately by two heads with differently tilted gaps. A head reads only tracks of its own tilt. When the tape stands or runs fast, the head crosses tracks, and in between only noise is left. Search begins at 3× and gets faster with every press. At 7× it crosses 6 tracks forwards and 8 backwards, which makes 3 and 4 bars. Each strip between them comes from another moment. The sound is muted, as in real recorders.',
     see: 'Search during fast movement: the strips do not fit together. Pause with 2 heads leaves noise at the top and bottom, 4 heads almost none. In LP and EP the strips are also shifted sideways.',
   },
   osd: {
@@ -60,8 +60,8 @@ export const HELP: Record<string, HelpEntry> = {
   },
   tapeAudio: {
     signal: 'Sound: a magnetic track at the tape’s edge, or the rotating heads',
-    how: 'The linear track is a filter at 10, 7 or 4.8 kHz depending on tape speed, with hiss, saturation and changing pitch. Hi-Fi keeps the full range, but every change of heads leaves a gap filled with noise when tracking is poor.',
-    see: 'Linear: dull sound and hiss. Hi-Fi with a large tracking error: a buzz at 50 or 60 Hz.',
+    how: 'The linear track is a filter at 10, 7 or 4.8 kHz depending on tape speed, with hiss, saturation and changing pitch. For stereo it is split in two: 3 dB more hiss, 30 dB between the sides, and a leaning head reads one side slightly later. Hi-Fi has one FM carrier per side and a compander that halves the dynamics on tape. Dropouts, poor tracking and the change of heads cut into the carriers; the higher one, on the right, fails first.',
+    see: 'Linear: dull sound and hiss. Hi-Fi with a growing tracking error: a buzz at 50 or 60 Hz, first on the right, then a drop to the mono track. The line above the controls shows stereo or mono.',
   },
   noise: {
     signal: COMPOSITE,
@@ -117,6 +117,11 @@ export const HELP: Record<string, HelpEntry> = {
     signal: RADIO,
     how: 'Vision modulates the strength of its carrier: sync is strongest, white weakest. Sound changes the frequency of a second carrier. Noise is added at the antenna. The set filters the channel, measures the carrier and takes the sound from the beat between both carriers.',
     see: 'With a weakening signal the picture gets snow little by little, while the sound stays clean for long and then breaks up quickly. The spectrum at the antenna shows all carriers.',
+  },
+  airSound: {
+    signal: 'Sound carriers, 5.5 to 6.7 MHz (PAL) or 4.5 MHz (NTSC) above the vision carrier',
+    how: 'PAL (A2): the first carrier has the sum of both sides, a second one 242 kHz away and 7 dB weaker has the right side and a pilot tone at 54.7 kHz. NTSC (BTSC): above the sum up to 15 kHz, the same carrier has a pilot at 15.7 kHz and the compressed difference around 31.5 kHz. The set measures the pilot and the noise and decides between stereo and mono.',
+    see: 'The spectrum at the antenna shows the second PAL carrier. Lower the signal: hiss, then back to mono. Reflections and wrong tuning hit both carriers differently. NTSC separates the sides less well.',
   },
   radioEcho: {
     signal: `${RADIO}`,

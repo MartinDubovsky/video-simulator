@@ -114,9 +114,13 @@ The owner asked for the remaining steps in one go. Decisions made while building
 - **Order:** encoder, tape, impairments, channel, decoder. A tape can be played over a cable or broadcast.
 - **Tape:** real FM recording of luma with emphasis, clipping, limiter and discriminator, so noise, sparkles and streaks follow from the carrier level. Colour is linear on tape and is simulated at its own baseband. The mechanics (timing, tracking, head switch, dropouts) are computed per frame on the CPU from the seed. Copies repeat the whole pass.
 - **Channel:** complex baseband around the vision carrier, sampled at 4x subcarrier. Negative AM, Nyquist slope, intercarrier FM sound. Mistuning shifts the receiver filter. Sound is demodulated on the CPU from a decimated carrier.
-- **Sound:** mono. Tape and channel handle it in blocks of one TV frame, read slightly ahead of the picture to stay in sync.
+- **Sound:** stereo, in blocks of one TV frame, read slightly ahead of the picture to stay in sync.
+  - Air, PAL: A2 with a second FM carrier 15.5 lines from the first (sum on the first, right side and a 54.7 kHz pilot on the second). Above the first in B/G, below it in D/K. System I stays mono, because its stereo was digital.
+  - Air, NTSC: BTSC multiplex on the one carrier: sum, 15.7 kHz pilot, companded difference at 31.5 kHz. A plain 2:1 compander stands in for dbx.
+  - The receiver measures pilot and noise and switches between stereo and mono.
+  - Tape: linear mono, linear stereo (two half tracks, 3 dB more hiss, crosstalk, azimuth error) or Hi-Fi (one FM carrier per side with compander, computed at the audio rate from the level of the carrier). When Hi-Fi loses its carriers, it falls back to the linear track.
 - **Export:** a separate, unhurried run through the same chain. H.264 and AAC where the browser can encode them.
-- **Not built:** adjacent-channel interference, stereo (A2, NICAM), chroma crosstalk between tape tracks, NTSC hue drift.
+- **Not built:** adjacent-channel interference, NICAM, chroma crosstalk between tape tracks, NTSC hue drift.
 
 ## 5c. Speed
 
@@ -142,6 +146,7 @@ Time-base errors, wow and flutter come from seeded random curves on several time
 
 ## 5f. Operating the recorder
 
+- **Rewinding** decodes backwards group by group (`rewinder.ts`): each group of pictures from its key picture on, and some of them go to the GPU, to be shown in reverse order. The app measures how fast the device decodes and leaves out the later pictures of every group if it has to. A search begins at 3× and gets faster with every press, up to 9×.
 - **Pause and search** follow from the path of the heads across the tracks (`head-path.ts`). A head reads only tracks of its own tilt, so at n times speed it meets (n - 1) / 2 bars of noise, one more backwards. The picture between the bars comes from different moments. A still picture shows one field twice, half a line apart, with noise at the edges unless there are four heads. The sound is muted, and after every change of speed the servo needs about half a second.
 - The video element runs at the search speed. Where a browser cannot do that, and always for rewinding, the app jumps through the video. At the beginning of the tape, rewinding changes to playback.
 - Only the last copy is affected. An export is always one uninterrupted playback.
