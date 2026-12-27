@@ -86,7 +86,8 @@ function fields(std: Standard, frame: number, s: ChainSettings, generation: numb
     delayLine: flag(d.palMode === 'delay-line'),
     hueCos: ['f32', Math.cos(hue)],
     hueSin: ['f32', Math.sin(hue)],
-    agc: flag(d.agc),
+    // 0 = off, 1 = by the depth of the sync pulses, 2 = by the carrier at their bottom
+    agc: ['u32', ['off', 'sync', 'carrier'].indexOf(d.agc)],
     colorKiller: flag(d.colorKiller),
     clampBlack: flag(d.clamp),
     flywheel: ['f32', d.flywheel],

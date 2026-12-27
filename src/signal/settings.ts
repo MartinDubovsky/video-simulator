@@ -86,7 +86,12 @@ export interface DecoderSettings {
   palMode: 'simple' | 'delay-line';
   /** NTSC tint control in degrees. */
   hue: number;
-  agc: boolean;
+  /**
+   * Automatic gain. `carrier`: a television on its antenna keeps the strongest carrier constant, which is
+   * that of the sync pulses. `sync`: recorders and capture cards measure the depth of the pulses in the video
+   * signal. The video input of a television normally has none.
+   */
+  agc: 'off' | 'carrier' | 'sync';
   colorKiller: boolean;
   /** Restore the black level on every line. */
   clamp: boolean;
@@ -131,7 +136,7 @@ export const DECODER_DEFAULTS: DecoderSettings = {
   separation: 'notch',
   palMode: 'delay-line',
   hue: 0,
-  agc: true,
+  agc: 'off',
   colorKiller: true,
   clamp: true,
   flywheel: 5,

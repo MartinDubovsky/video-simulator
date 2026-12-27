@@ -34,8 +34,8 @@ const everything: Partial<ImpairmentSettings> = {
 const cases: [string, Standard, Partial<ImpairmentSettings>, Partial<DecoderSettings>][] = [
   ['PAL clean', PAL, {}, {}],
   ['NTSC clean', NTSC, {}, {}],
-  ['PAL, everything on, comb', PAL, everything, { separation: 'comb' }],
-  ['NTSC, everything on, hue', NTSC, everything, { hue: 15 }],
+  ['PAL, everything on, comb', PAL, everything, { separation: 'comb', agc: 'sync' }],
+  ['NTSC, everything on, hue', NTSC, everything, { hue: 15, agc: 'carrier' }],
   ['PAL, no sync, 0 dB', PAL, { syncClip: 0, noise: 1 }, {}],
 ];
 
