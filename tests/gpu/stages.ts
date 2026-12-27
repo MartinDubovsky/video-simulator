@@ -71,7 +71,7 @@ export async function runStages(device: GPUDevice, readPicture: ReadPicture): Pr
       tape: { ...TAPE_DEFAULTS, ...tape },
       impairments: NO_IMPAIRMENT,
       channel: { ...CHANNEL_DEFAULTS, ...channel },
-      decoder: DECODER_DEFAULTS,
+      decoder: { ...DECODER_DEFAULTS, agc: channel.on ? 'carrier' : 'off' },
     };
     const chain = await createChain(device, std, 'rgba8unorm', settings);
     const source = colorBars(std);

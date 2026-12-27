@@ -128,11 +128,31 @@ describe('sync', () => {
 
   it('stays exact on a clean signal', () => {
     for (const std of [PAL, NTSC]) {
-      const { timing } = pass(std, colorBars(std));
+      const { timing } = pass(std, colorBars(std), {}, { agc: 'sync' });
       expect(Math.max(...timing.offset.map(Math.abs))).toBeLessThan(0.3);
       expect(timing.vertical).toBe(0);
       expect(timing.gain).toBeCloseTo(1, 1);
     }
+  });
+
+  it('does not change the brightness when the sync pulses are cut', () => {
+    for (const std of [PAL, NTSC]) {
+      const white = (syncClip: number, agc: 'off' | 'carrier' | 'sync') =>
+        area(pass(std, colorBars(std), { syncClip }, { agc }).picture, 0.07, 0.3)[1]!;
+      expect(Math.abs(white(0.25, 'off') - white(1, 'off'))).toBeLessThan(0.02);
+      // The carrier only gets weaker by a fifth.
+      expect(white(1, 'carrier')).toBeCloseTo(white(1, 'off'), 1);
+      expect(white(0.25, 'carrier') / white(1, 'carrier')).toBeLessThan(1.3);
+      // What recorders measure is misled by it.
+      expect(white(0.5, 'sync') / white(1, 'sync')).toBeGreaterThan(1.3);
+    }
+  });
+
+  it('corrects a weak signal only if the input has automatic gain', () => {
+    const white = (level: number, agc: 'off' | 'sync') =>
+      area(pass(PAL, colorBars(PAL), { level }, { agc }).picture, 0.07, 0.3)[1]!;
+    expect(white(0.5, 'off') / white(1, 'off')).toBeCloseTo(0.5, 1);
+    expect(white(0.5, 'sync') / white(1, 'sync')).toBeCloseTo(1, 1);
   });
 
   it('keeps the black level through the vertical pulses', () => {

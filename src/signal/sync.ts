@@ -3,6 +3,7 @@ import { COS4, SIN4 } from './encode';
 import type { DecoderSettings } from './settings';
 import { RISE, subcarrierQuarter } from './standards';
 import type { Standard } from './standards';
+import { modulation } from './wide-filters';
 
 /** What the decoder remembers from one frame to the next. */
 export interface SyncState {
@@ -39,6 +40,16 @@ export const KILLER_THRESHOLD = 0.15;
 const TIP_START = 16;
 const TIP_SAMPLES = 48;
 const BURST_SAMPLES = 28;
+
+/** `tip` is the received level of the sync pulses, `depth` their distance from black. */
+function automaticGain(std: Standard, kind: DecoderSettings['agc'], tip: number, depth: number): number {
+  if (kind === 'off') return 1;
+  const { blanking, depth: swing } = modulation(std);
+  // The carrier is strongest at the bottom of the pulses. Cut pulses make it only slightly weaker.
+  const wanted = kind === 'sync' ? -std.syncLevel : blanking - std.syncLevel * swing;
+  const found = kind === 'sync' ? depth : blanking - tip * swing;
+  return Math.min(Math.max(wanted / Math.max(found, 0.04), 0.25), 4);
+}
 
 const wrapHalf = (x: number, period: number): number => x - period * Math.round(x / period);
 
@@ -157,7 +168,7 @@ export function findSync(
   const verticalLock = bestScore > VERTICAL_THRESHOLD;
   const vertical = verticalLock ? bestLine : wrap(previous.vertical + s.roll, lines);
 
-  const gain = s.agc ? Math.min(Math.max(-std.syncLevel / syncDepth, 0.25), 4) : 1;
+  const gain = automaticGain(std, s.agc, blank - syncDepth, syncDepth);
 
   const black = new Float32Array(lines);
   let level = blank;

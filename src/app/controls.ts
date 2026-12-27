@@ -173,7 +173,7 @@ export const BLOCKS: readonly Block[] = [
   },
   {
     section: 'impairments', id: 'level', title: 'Signal level', on: false,
-    help: 'Too weak or too strong a signal. Automatic gain corrects it, but also lifts the noise.',
+    help: 'Too weak or too strong a video signal: the picture gets dark or glaring. Automatic gain of the video input, under Decoder, corrects it but also lifts the noise.',
     controls: [range('levelPct', 'Level', 40, 10, 200, 1, '%')],
   },
   {
@@ -240,8 +240,13 @@ export const BLOCKS: readonly Block[] = [
     controls: [range('hue', 'Tint', 0, -90, 90, 1, '°')],
   },
   {
-    section: 'decoder', id: 'agc', title: 'Automatic gain', on: DECODER_DEFAULTS.agc,
-    help: 'Measures the depth of the sync pulses and brings the signal to its nominal level.',
+    section: 'decoder', id: 'agc', title: 'Automatic gain, antenna', on: true, when: ['channel.on', true],
+    help: 'Every television keeps its strongest carrier constant, however well the station is received.',
+    controls: [],
+  },
+  {
+    section: 'decoder', id: 'inputGain', title: 'Automatic gain, video input', on: false, when: ['channel.on', false],
+    help: 'Measures the depth of the sync pulses and brings the signal to its nominal level, as video recorders and capture cards do. Televisions have none here. Cut sync pulses mislead it: the picture gets too bright.',
     controls: [],
   },
   {
@@ -488,7 +493,7 @@ export function toSettings(v: Values, std: Standard): ChainSettings {
       separation: v.separation === 'comb' ? 'comb' : 'notch',
       palMode: v.palMode === 'simple' ? 'simple' : 'delay-line',
       hue: num('hue'),
-      agc: on('agc'),
+      agc: v['channel.on'] === true ? (on('agc') ? 'carrier' : 'off') : (on('inputGain') ? 'sync' : 'off'),
       clamp: on('clamp'),
       colorKiller: on('killer'),
       flywheel: num('flywheel'),

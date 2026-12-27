@@ -80,7 +80,8 @@ Noise is a function of a chosen seed, the frame number and the sample number, so
 - **Luma/chroma separation:** notch or comb filter.
 - **PAL:** simple decoder (Hanover bars) or delay line (phase error becomes loss of saturation).
 - **NTSC:** hue control.
-- Automatic gain control and colour killer, both switchable.
+- Automatic gain: on the antenna by the carrier at the sync tips, as in a television. On the video input it is off by default; it can measure the sync depth, as recorders and capture cards do, and is then misled by clipped sync.
+- Colour killer, switchable.
 
 ### 5.6 Probes
 

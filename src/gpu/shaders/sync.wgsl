@@ -191,7 +191,14 @@ fn settle(@builtin(local_invocation_index) own: u32) {
     let rolled = t.vertical + p.roll;
     t.vertical = rolled - lines * floor(rolled / lines);
   }
-  t.gain = select(1.0, clamp(-p.syncLevel / syncDepth, 0.25, 4.0), p.agc == 1u);
+  t.gain = 1.0;
+  if (p.agc == 1u) { t.gain = clamp(-p.syncLevel / syncDepth, 0.25, 4.0); }
+  if (p.agc == 2u) {
+    // The carrier is strongest at the bottom of the pulses. Cut pulses make it only slightly weaker.
+    let wanted = p.blankingCarrier - p.syncLevel * p.modulationDepth;
+    let found = p.blankingCarrier - (blank - syncDepth) * p.modulationDepth;
+    t.gain = clamp(wanted / max(found, 0.04), 0.25, 4.0);
+  }
 
   let parity = select(-1.0, 1.0, -all.burst.x * all.alternating.y + all.burst.y * all.alternating.x >= 0);
   // The sum of all bursts, each turned back by its nominal angle.

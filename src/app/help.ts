@@ -96,12 +96,12 @@ export const HELP: Record<string, HelpEntry> = {
   level: {
     signal: COMPOSITE,
     how: 'Multiplies the whole signal, sync pulses included. Noise is added later and stays as strong.',
-    see: 'With automatic gain the picture hardly changes, but noise grows. The gain is shown next to the buttons.',
+    see: 'The picture gets darker or lighter. With automatic gain of the video input it hardly changes, but noise grows. The gain is shown next to the buttons.',
   },
   clip: {
     signal: 'Composite video: its lowest part, the sync pulses',
-    how: 'Cuts everything below the chosen depth. The decoder then has less to hold on to, and its automatic gain is misled.',
-    see: 'Alone little happens. Together with noise, lines tear and the picture rolls. Watch the pulses with the line probe.',
+    how: 'Cuts everything below the chosen depth. The decoder then has less to hold on to. The brightness of the picture stays, because black is measured after the pulse.',
+    see: 'Alone little happens. Together with noise, lines tear and the picture rolls. Watch the pulses with the line probe. With automatic gain of the video input, the picture gets too bright.',
   },
   jitter: {
     signal: 'Composite video: the position of each line in time',
@@ -154,9 +154,14 @@ export const HELP: Record<string, HelpEntry> = {
     see: 'The star on the vectorscope turns as a whole.',
   },
   agc: {
+    signal: 'Vision carrier behind the tuner',
+    how: 'Both systems send the sync pulses with the strongest carrier. The set measures it there and keeps it constant. Cut pulses lower it only slightly, so the picture gets a little brighter at most.',
+    see: 'Detune the station or add a reflection with and without it.',
+  },
+  inputGain: {
     signal: 'Received composite video',
     how: 'Compares the depth of the sync pulses with the back porch, averaged over the frame, and scales the signal to its nominal depth.',
-    see: 'Change the signal level with and without it.',
+    see: 'Change the signal level with and without it. Sync clipping fools it.',
   },
   clamp: {
     signal: 'Back porch: the short pause after each sync pulse',
