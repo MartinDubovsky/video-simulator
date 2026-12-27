@@ -1,5 +1,5 @@
 import {
-  ALL_FORMATS, AudioBufferSource, BlobSource, BufferTarget, Input, Mp4OutputFormat, Output,
+  ALL_FORMATS, AudioBufferSource, BlobSource, Input, Mp4OutputFormat, Output,
   VideoSample, VideoSampleSink, VideoSampleSource, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec,
 } from 'mediabunny';
 import { createChain } from '../gpu/chain';
@@ -8,6 +8,9 @@ import { SOURCE_WIDTH } from '../signal/picture';
 import { SOUND_RATE, blockLength, blockStart, silence } from '../signal/sound';
 import { rasterWindow } from '../signal/window';
 import { AudioStore, testTone } from './audio-store';
+import { exportBitrate, exportLayout } from './export-size';
+import type { ExportSize } from './export-size';
+import { openExportFile } from './export-file';
 import { Osd, osdText } from './osd';
 import type { PlayerOptions } from './player';
 import { SoundPipeline } from './sound-pipeline';
@@ -22,8 +25,7 @@ export interface ExportJob {
   tone: boolean;
   /** Seconds; Infinity = the whole video. */
   length: number;
-  /** Has to be a multiple of 64, so that rows need no padding. */
-  width: number;
+  size: ExportSize;
   onProgress(done: number, total: number): void;
   signal: AbortSignal;
 }
@@ -41,20 +43,22 @@ function drawSample(ctx: CanvasRenderingContext2D, sample: VideoSample, mode: Fi
 
 /** Runs every frame through the chain, without hurry, and writes an MP4 file. */
 export async function exportVideo(job: ExportJob): Promise<Blob> {
-  const { options, signal, width } = job;
+  const { options, signal } = job;
   const { std, display, osd } = options;
   // An export is one uninterrupted playback, with the display of the recorder if it is on.
   const settings = { ...options.settings, tape: { ...options.settings.tape, osd: osd !== undefined } };
   const recorder = new Osd();
   const { aspect } = rasterWindow(std, display);
-  const height = 2 * Math.round(width / aspect / 2);
+  const layout = exportLayout(job.size, aspect);
+  const { width, height } = layout;
   // Separate fields need twice as many pictures.
   const fields = options.motion === 'video' || display.scan === 'interlaced';
   const rate = std.frameRate * (fields ? 2 : 1);
 
-  const videoCodec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width, height });
+  const bitrate = exportBitrate(layout, fields, display.tube.mask !== 'none');
+  const videoCodec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width, height, bitrate });
   const audioCodec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: SOUND_RATE });
-  if (!videoCodec) throw new Error('This browser cannot create video files.');
+  if (!videoCodec) throw new Error(`This browser cannot create videos with ${width} × ${height} pixels. Try a smaller size.`);
 
   const input = job.file && new Input({ source: new BlobSource(job.file), formats: ALL_FORMATS });
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -66,7 +70,8 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
     if (info.reason !== 'destroyed') problem = new Error('The graphics processor stopped during the export.');
   });
   const lock = await navigator.wakeLock?.request('screen').catch(() => undefined);
-  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() });
+  const file = await openExportFile();
+  const output = new Output({ format: new Mp4OutputFormat(), target: file.target });
   let audio: AudioStore | undefined;
 
   try {
@@ -80,8 +85,7 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
 
     const pictures = new VideoSampleSource({
       codec: videoCodec,
-      // Noise is hard to compress, so the rate is generous.
-      bitrate: Math.round(14e6 * (width / 1408) ** 1.5 * (fields ? 1.5 : 1)),
+      bitrate,
       keyFrameInterval: 2,
     });
     output.addVideoTrack(pictures, { frameRate: rate });
@@ -92,9 +96,13 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
     const chain = await createChain(device, std, 'rgba8unorm', settings);
     const pipeline = new SoundPipeline(std);
     const target = device.createTexture({
-      size: [width, height],
+      size: [layout.picture, height],
       format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    /** The picture in the middle of a wider video. It starts out black. */
+    const wide = layout.picture === width ? undefined : device.createTexture({
+      size: [width, height], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
     });
     const staging = device.createBuffer({
       size: width * height * 4,
@@ -127,7 +135,11 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
     const write = async (view: View) => {
       chain.show(target, view, display);
       const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer({ texture: target }, { buffer: staging, bytesPerRow: width * 4 }, [width, height]);
+      if (wide) {
+        encoder.copyTextureToTexture(
+          { texture: target }, { texture: wide, origin: [(width - layout.picture) / 2, 0] }, [layout.picture, height]);
+      }
+      encoder.copyTextureToBuffer({ texture: wide ?? target }, { buffer: staging, bytesPerRow: width * 4 }, [width, height]);
       device.queue.submit([encoder.finish()]);
       await staging.mapAsync(GPUMapMode.READ);
       const sample = new VideoSample(new Uint8Array(staging.getMappedRange().slice(0)), {
@@ -174,9 +186,10 @@ export async function exportVideo(job: ExportJob): Promise<Blob> {
     }
     await samples?.return(undefined);
     await output.finalize();
-    return new Blob([output.target.buffer!], { type: 'video/mp4' });
+    return await file.blob();
   } catch (e) {
-    if (output.state === 'started') await output.cancel();
+    if (output.state !== 'finalized') await output.cancel().catch(() => {});
+    await file.discard();
     throw e;
   } finally {
     audio?.dispose();

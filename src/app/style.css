@@ -642,6 +642,13 @@ progress {
   color: #ff9b85;
 }
 
+/* A long option must not push the field out of a narrow screen. */
+.field select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
 [data-section='export'] .note {
   margin-top: 14px;
 }

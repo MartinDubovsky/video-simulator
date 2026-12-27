@@ -9,7 +9,7 @@ import type { ComplexFilter } from '../signal/wide-filters';
 import { KILLER_THRESHOLD, VERTICAL_THRESHOLD } from '../signal/sync';
 import { SOURCE_WIDTH } from '../signal/picture';
 import { rasterWindow } from '../signal/window';
-import { PERFECT_TUBE, isBent, needsTube, packTube } from './tube';
+import { PERFECT_TUBE, glassSize, isBent, needsTube, packTube } from './tube';
 import type { TubeSettings } from './tube';
 import type { Area } from '../signal/window';
 import type { ImpairmentSettings } from '../signal/settings';
@@ -616,7 +616,7 @@ export async function createChain(
       return other ? { first: first!, second: other } : { first: first! };
     },
     show(target, view, settings) {
-      device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, target.height));
+      device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, glassSize(settings.tube, target).height));
       const w = rasterWindow(std, settings);
       const { tube } = settings;
       const bent = isBent(tube);
@@ -644,7 +644,7 @@ export async function createChain(
         rasterKey = key;
         draw(picture.texture, rasterize, rasterizeGroup);
       }
-      if (!original && (tube.glow > 0 || tube.breathing > 0)) {
+      if (!original && (tube.glow > 0 || tube.breathing > 0 || tube.spill > 0)) {
         draw(halfway, spreadAcross, picture.spread);
         draw(glow, spreadDown, spreadDownGroup);
         draw(beamLoad, measureLoad, measureLoadGroup);

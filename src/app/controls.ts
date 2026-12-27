@@ -303,10 +303,12 @@ export const BLOCKS: readonly Block[] = [
   },
   {
     section: 'tube', id: 'glass', title: 'Curved glass', on: false,
-    help: 'The shape of the front glass. It bends mask and picture alike.',
+    help: 'The shape of the front glass. It bends mask and picture alike. A dark border around it catches some light from the picture.',
     controls: [
       range('curvePct', 'Curvature', 35, 0, 100, 1, '%'),
       range('cornerPct', 'Round corners', 35, 0, 100, 1, '%'),
+      range('borderPct', 'Dark border', 6, 0, 20, 1, '%'),
+      range('spillPct', 'Light on the border', 50, 0, 100, 1, '%'),
     ],
   },
   {
@@ -392,6 +394,8 @@ function toTube(v: Values): TubeSettings {
     glow: share('glow', 'glowPct'),
     curve: share('glass', 'curvePct', 0.0009),
     corner: share('glass', 'cornerPct', 0.004),
+    border: share('glass', 'borderPct'),
+    spill: share('glass', 'spillPct'),
     width: geometry('geoWidth'),
     height: geometry('geoHeight'),
     sides: geometry('geoSides'),
