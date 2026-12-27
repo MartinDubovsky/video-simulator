@@ -195,7 +195,7 @@ export const HELP: Record<string, HelpEntry> = {
   },
   glass: {
     signal: 'Light on the screen',
-    how: 'The place on a curved surface is calculated for every pixel, for the mask and the picture.',
+    how: 'The place on a curved surface is calculated for every pixel, for the mask and the picture. Around the picture follow the rim of the glass, which guides a little light outwards, and a sloping frame that mirrors the picture dimly.',
     see: 'The edges of the picture bulge. This is the shape of the tube and no fault of the deflection.',
   },
   geometry: {

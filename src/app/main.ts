@@ -15,6 +15,9 @@ import type { Block, Control, Values } from './controls';
 import { Deck } from './deck';
 import type { DeckMode } from './deck';
 import { exportVideo } from './exporter';
+import { exportLayout, maskAdvice } from './export-size';
+import type { ExportSize } from './export-size';
+import { glassSize } from '../gpu/tube';
 import { Fullscreen } from './fullscreen';
 import { CHAIN, HELP } from './help';
 import { LiveSound } from './live-sound';
@@ -415,6 +418,7 @@ function updateVisibility(): void {
   const { aspect } = rasterWindow(standard(), toDisplay(values));
   document.querySelector<HTMLElement>('.view')!.style.setProperty('--aspect', String(aspect));
   updateLine();
+  showExportAdvice();
 }
 
 function selectTab(section: string): void {
@@ -508,8 +512,25 @@ document.querySelectorAll<HTMLInputElement>('input[name=mode]').forEach((i) =>
 
 const exportButton = get<HTMLButtonElement>('export');
 const exportSave = get<HTMLButtonElement>('export-save');
+const exportSize = get<HTMLSelectElement>('export-size');
 let abort: AbortController | undefined;
 let finished: File | undefined;
+
+/** Tells whether the mask survives in the chosen size. */
+function showExportAdvice(): void {
+  const display = toDisplay(values);
+  const { tube } = display;
+  const { aspect } = rasterWindow(standard(), display);
+  const glassWidth = (size: ExportSize) => {
+    const { picture, height } = exportLayout(size, aspect);
+    return glassSize(tube, { width: picture, height }).width;
+  };
+  const advice = tube.mask === 'none' ? undefined
+    : maskAdvice(glassWidth(exportSize.value as ExportSize), tube.triads, glassWidth('2880'));
+  get('export-advice').textContent = advice ?? '';
+  get('export-advice').hidden = !advice;
+}
+exportSize.addEventListener('change', showExportAdvice);
 
 exportButton.addEventListener('click', async () => {
   if (!source || !player) return;
@@ -538,7 +559,7 @@ exportButton.addEventListener('click', async () => {
       source,
       tone: sound.tone,
       length,
-      width: Number(get<HTMLSelectElement>('export-size').value),
+      size: exportSize.value as ExportSize,
       signal: abort.signal,
       onProgress(done, total) {
         get<HTMLProgressElement>('export-bar').value = done / total;
@@ -758,8 +779,11 @@ help.addEventListener('click', (e) => {
 function updateLine(): void {
   const row = Math.min(lineInput.valueAsNumber, standard().activeRows - 1);
   lineOutput.textContent = String(row);
-  const { row0, row1 } = rasterWindow(standard(), toDisplay(values));
-  lineMarker.style.top = `${((row + 0.5 - row0) / (row1 - row0)) * 100}%`;
+  const display = toDisplay(values);
+  const { row0, row1 } = rasterWindow(standard(), display);
+  // The border around the glass makes the picture smaller.
+  const share = 0.5 + ((row + 0.5 - row0) / (row1 - row0) - 0.5) / (1 + display.tube.border);
+  lineMarker.style.top = `${share * 100}%`;
   lineMarker.hidden = probe !== 'line' || row < row0 || row >= row1;
 }
 

@@ -5,7 +5,7 @@ const TAU = 6.28318530718;
 struct Tube {
   // Part of the raster in the kept picture: x from, x to, first row, number of rows
   kept: vec4f,
-  // Size of the drawn picture in pixels
+  // Size of the glass in pixels
   screen: vec2f,
   // Deflection errors, in parts of half the picture. Zero is a perfect set.
   size: vec2f,
@@ -35,6 +35,9 @@ struct Tube {
   on: u32,
   // 1 = the three beams do not meet
   split: u32,
+  // Dark border around the glass, in parts of half its height, and the light that falls on it
+  border: f32,
+  spill: f32,
 }
 
 @group(0) @binding(8) var<uniform> tube: Tube;
@@ -71,13 +74,15 @@ fn onGlass(uv: vec2f) -> vec2f {
   return q * (1 + tube.curve * q.yx * q.yx);
 }
 
-// 1 on the visible glass, 0 behind the frame, with a soft edge of about one pixel.
-fn glass(at: vec2f) -> f32 {
+// Distance to the edge of the glass in half heights, negative on the glass, and the direction outwards.
+fn beyondGlass(at: vec2f) -> vec3f {
   let extent = vec2f(tube.screen.x / tube.screen.y, 1);
   let r = max(tube.corner, 0.001);
   let d = abs(at) * extent - (extent - r);
-  let outside = length(max(d, vec2f(0))) + min(max(d.x, d.y), 0) - r;
-  return clamp(0.5 - outside * tube.screen.y / 2, 0, 1);
+  let reach = max(d, vec2f(0));
+  var away = select(vec2f(0, 1), vec2f(1, 0), d.x > d.y);
+  if (reach.x + reach.y > 1e-5) { away = normalize(reach); }
+  return vec3f(length(reach) + min(max(d.x, d.y), 0) - r, away * sign(at));
 }
 
 // ---- Mask ----
@@ -144,15 +149,62 @@ fn struck(at: vec2f) -> vec3f {
   return light;
 }
 
-fn onTube(uv: vec2f) -> vec3f {
-  let place = onGlass(uv);
-  let visible = glass(place);
-  if (visible == 0) { return vec3f(0); }
+// Place in the picture whose light lands at a place on the glass; both run from -1 to 1.
+fn pictureAt(place: vec2f) -> vec2f {
   let share = place * 0.5 + 0.5;
   // From the visible window to the picture, whose errors are measured from its own middle.
   let at = vec2f(mix(view.x0, view.x1, share.x), mix(view.row0, view.row1, share.y) / f32(p.rows)) * 2 - 1;
   let load = textureSampleLevel(loadPicture, originalSampler, vec2f(0.5, share.y), 0).rg;
-  let q = deflected(at, load);
+  return deflected(at, load);
+}
+
+fn scattered(q: vec2f) -> vec3f {
+  let source = vec2f(q.x * 0.5 + 0.5, (q.y * 0.5 + 0.5) * f32(p.rows));
+  return textureSampleLevel(glowPicture, originalSampler,
+    vec2f((source.x - tube.kept.x) / (tube.kept.y - tube.kept.x), (source.y - tube.kept.z) / tube.kept.w), 0).rgb;
+}
+
+// Softness of the edge of the picture and depth of the shade next to it, in half heights.
+const EDGE = 0.005;
+const SHADE = 0.02;
+
+// What surrounds the picture: first the rim of the glass, which has no phosphor but still guides some light,
+// then a dark frame that slopes towards the viewer and mirrors the picture dimly.
+fn aroundGlass(place: vec2f, edge: vec3f) -> vec3f {
+  if (tube.spill == 0) { return vec3f(0); }
+  let extent = vec2f(tube.screen.x / tube.screen.y, 1);
+  let away = edge.yz;
+  let along = vec2f(-away.y, away.x);
+  let distance = max(edge.x, 0);
+  // The mirrored place, blurred along the edge more and more with the distance.
+  let mirrored = place * extent - away * (2 * distance + 0.03);
+  var light = vec3f(0);
+  for (var i = -3; i <= 3; i++) {
+    let w = 0.25 * (1 - abs(f32(i)) / 4);
+    light += w * scattered(pictureAt((mirrored + along * f32(i) * (0.02 + 0.6 * distance)) / extent));
+  }
+  let rim = 0.3 * tube.border;
+  let guided = 0.35 * exp(-distance / 0.018) * (1 - smoothstep(rim * 0.8, rim, distance));
+  let far = max(tube.border - rim, 1e-3);
+  let slope = 0.22 * smoothstep(rim, rim * 1.25, distance) * pow(clamp(1 - (distance - rim) / far, 0, 1), 1.5);
+  return light * tube.spill * (guided + slope);
+}
+
+fn onTube(uv: vec2f) -> vec3f {
+  let framed = tube.curve > 0 || tube.corner > 0 || tube.border > 0;
+  let place = onGlass((uv - 0.5) * (1 + tube.border) + 0.5);
+  var visible = 1.0;
+  var around = vec3f(0);
+  if (framed) {
+    let edge = beyondGlass(place);
+    let soft = max(EDGE, 1.5 / tube.screen.y);
+    visible = 1 - smoothstep(-soft, soft, edge.x);
+    if (visible < 1) { around = aroundGlass(place, edge) * (1 - visible); }
+    if (visible == 0) { return around; }
+    // The glass is thick there and swallows some of the light.
+    visible *= 1 - 0.4 * exp(min(edge.x, 0) / SHADE);
+  }
+  let q = pictureAt(place);
 
   var light: vec3f;
   if (tube.split == 1u) {
@@ -162,13 +214,8 @@ fn onTube(uv: vec2f) -> vec3f {
   } else {
     light = struck(q);
   }
-  if (tube.mask != 0u) { light *= phosphor(share * tube.screen); }
-  if (tube.glow > 0) {
-    let source = vec2f(q.x * 0.5 + 0.5, (q.y * 0.5 + 0.5) * f32(p.rows));
-    let scattered = textureSampleLevel(glowPicture, originalSampler,
-      vec2f((source.x - tube.kept.x) / (tube.kept.y - tube.kept.x), (source.y - tube.kept.z) / tube.kept.w), 0).rgb;
-    light = mix(light, scattered, tube.glow);
-  }
+  if (tube.mask != 0u) { light *= phosphor((place * 0.5 + 0.5) * tube.screen); }
+  if (tube.glow > 0) { light = mix(light, scattered(q), tube.glow); }
 
   // Lines and mask concentrate the light. A screen cannot show their peaks at full strength, so either
   // everything gets darker or the peaks are cut. `brightness` chooses between the two.
@@ -180,7 +227,7 @@ fn onTube(uv: vec2f) -> vec3f {
   light *= pow(peak, tube.brightness - 1);
   // The rest is cut softly.
   let above = max(light - 0.75, vec3f(0));
-  return (min(light, vec3f(0.75)) + 0.25 * (1 - exp(-4 * above))) * visible;
+  return (min(light, vec3f(0.75)) + 0.25 * (1 - exp(-4 * above))) * visible + around;
 }
 
 // ---- Light in the glass and load of the high voltage ----
