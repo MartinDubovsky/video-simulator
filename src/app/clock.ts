@@ -56,7 +56,7 @@ export function previewPlan(want: Omit<PreviewPlan, 'oneField'> & { probing: boo
 const MAX_STRETCH = 0.21;
 const INTERVALS = 90;
 /** While the beam is drawn, the fields fall back by one refresh in this many seconds. */
-const SLIP_SECONDS = 10;
+const SLIP_SECONDS = 60;
 
 /**
  * Counts TV fields. A tube shows every field for exactly the same time. A screen that refreshes 60 times

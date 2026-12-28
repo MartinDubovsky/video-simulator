@@ -9,7 +9,7 @@ export interface Preset {
 }
 
 /** Settings that belong to the source or the device, not to the look. Presets leave them alone. */
-const KEPT = ['std', 'motion', 'pace', 'fit', 'tone.on', 'quality', 'beam.on', 'beamPct'];
+const KEPT = ['std', 'motion', 'pace', 'fit', 'tone.on', 'quality', 'beam.on', 'beamPct', 'beamEdge'];
 
 const tv = { area: 'cropped', 'scan.on': true };
 

@@ -191,7 +191,7 @@ export const HELP: Record<string, HelpEntry> = {
   beam: {
     signal: 'Light on the screen, one refresh at a time',
     how: 'Every field is drawn once and then lit up in steps: four on a 240 Hz screen with 60 fields. A place shines at full strength from the moment the beam hits it, and longer the brighter it is, so the light over a whole field is right. Real phosphor flashes far brighter and fades within a millisecond, which a screen cannot do.',
-    see: 'Move your eyes along with something that moves: it stays sharp instead of smearing. A shorter light time makes it sharper, darker and more flickering. An ordinary camera sees dark bands, as with a real tube.',
+    see: 'Move your eyes along with something that moves: it stays sharp instead of smearing. A shorter light time makes it sharper, darker and more flickering. With a sharp edge every line gets the same flash, so an LCD shows no dark bands. A soft edge hides the joints in fast motion, but only a very fast screen such as an OLED adds up its light evenly. An ordinary camera sees dark bands, as with a real tube.',
   },
   mask: {
     signal: 'Light on the screen',

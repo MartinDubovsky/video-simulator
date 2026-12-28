@@ -295,7 +295,10 @@ export const BLOCKS: readonly Block[] = [
   {
     section: 'tube', id: 'beam', title: 'Moving beam', on: false,
     help: 'Draws the picture from top to bottom in every field, as the electron beam does, so motion is as sharp as on a tube. It needs a screen with at least 100 Hz, better 240 Hz. The picture flickers and is darker. Do not use it if flickering light can cause you seizures or headaches.',
-    controls: [range('beamPct', 'Light time of white', 60, 20, 90, 5, '%')],
+    controls: [
+      range('beamPct', 'Light time of white', 60, 20, 90, 5, '%'),
+      choice('beamEdge', 'Edge of the beam', 'sharp', ['sharp', 'Sharp'], ['soft', 'Soft']),
+    ],
   },
   {
     section: 'tube', id: 'mask', title: 'Mask', on: false,
