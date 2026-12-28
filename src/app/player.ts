@@ -1,4 +1,4 @@
-import { createChain } from '../gpu/chain';
+import { LIGHT_SLOTS, createChain } from '../gpu/chain';
 import type { Chain, DisplaySettings, MovingPicture, View } from '../gpu/chain';
 import { needsTube } from '../gpu/tube';
 import { MIN_STEPS } from '../gpu/beam';
@@ -13,6 +13,7 @@ import type { PreviewPlan } from './clock';
 import type { Deck } from './deck';
 import { Osd, osdText } from './osd';
 import type { OsdSettings } from './osd';
+import { Pacer } from './pacer';
 import { REWIND_SLOTS } from './rewinder';
 import { SearchHistory } from './search-history';
 import { drawFitted, fitTo43 } from './source';
@@ -35,6 +36,8 @@ export interface PlayerOptions {
   follow: boolean;
   /** How long the moving beam makes white shine, as a share of a field, or 0 without a visible beam. */
   beam: number;
+  /** See `BeamStep`. */
+  softBeam: boolean;
   /** A probe needs both fields. */
   probing: boolean;
 }
@@ -51,7 +54,12 @@ export interface PlayerStats {
   /** Refreshes per field, and how many refreshes per second really show the moving beam; 0 without it. */
   steps: number;
   sweeps: number;
+  /** Longest part of the work that had to fit between two refreshes, in milliseconds. */
+  longestMs: number;
 }
+
+/** A finished field that waits for the beam. */
+interface Exposed { slot: number; width: number; height: number }
 
 /** At most this many frames may wait for the GPU; further ones are dropped. */
 const MAX_PENDING = 2;
@@ -63,6 +71,8 @@ const FAST_WIDTH = 1920;
 /** Below this share of the wanted rate, the device counts as too slow. */
 const KEEPS_UP = 0.88;
 const RATE_WINDOW_MS = 2000;
+/** With the beam, a picture is shown this many fields after it was taken, so that there is time to compute it. */
+const BEAM_DELAY = 2;
 /** Longest gap in frames that the sound fills. */
 const MAX_SOUND_GAP = 6;
 
@@ -121,6 +131,14 @@ export class Player {
   private since = performance.now();
   /** Field that the beam draws now, or -1 before the first one. */
   private beamField = -1;
+  /** Fields that the beam draws now and drew before. */
+  private shown: { now: Exposed; before: Exposed } | undefined;
+  /** Finished fields and when they are due. */
+  private ready: { field: number; light: Exposed }[] = [];
+  private readonly pacer = new Pacer();
+  private partTimes: { at: number; ms: number }[] = [];
+  /** How the picture of a source that does not move has been taken already. */
+  private stillTaken = '';
   /** Moments of the last refreshes with the beam. */
   private sweeps: number[] = [];
   private frameMs = 0;
@@ -168,15 +186,18 @@ export class Player {
     const now = performance.now();
     this.times = this.times.filter((t) => now - t < RATE_WINDOW_MS);
     this.sweeps = this.sweeps.filter((t) => now - t < RATE_WINDOW_MS);
+    this.partTimes = this.partTimes.filter((p) => now - p.at < RATE_WINDOW_MS);
     const span = Math.min(RATE_WINDOW_MS, Math.max(now - this.since, 1));
     return {
       rate: (this.times.length * 1000) / span,
       wanted: this.clock.fieldRate / 2,
-      frameMs: this.frameMs,
+      frameMs: this.beaming && this.times.length
+        ? this.partTimes.reduce((sum, p) => sum + p.ms, 0) / this.times.length : this.frameMs,
       fast: this.fast,
       screenRate: this.clock.screenRate,
       steps: this.clock.steps,
       sweeps: this.beaming ? (this.sweeps.length * 1000) / RATE_WINDOW_MS : 0,
+      longestMs: Math.max(0, ...this.partTimes.map((p) => p.ms)),
     };
   }
 
@@ -215,12 +236,16 @@ export class Player {
       this.soundFrame = -1;
       this.restartClock();
     }
+    // Fields get new numbers, so nothing may wait for an old one.
+    if (this.chain) this.pacer.flush();
+    this.ready = [];
     this.running = playing;
     this.dirty = true;
   }
 
   setSource(source: Source): void {
     this.source = source;
+    this.stillTaken = '';
     this.history.clear();
     this.stopRewind();
     this.checkAt = 0;
@@ -237,6 +262,7 @@ export class Player {
     }
     this.options = options;
     this.dirty = true;
+    this.stillTaken = '';
     if (rebuild) this.build().catch((e: unknown) => this.onError(e instanceof Error ? e.message : String(e)));
   }
 
@@ -253,6 +279,7 @@ export class Player {
   /** Frees the memory of the signal chain, for example during an export. */
   suspend(): void {
     this.suspended = true;
+    this.pacer.clear();
     this.chain?.destroy();
     this.chain = undefined;
   }
@@ -305,6 +332,10 @@ export class Player {
       this.stage.canvas.height = std.activeRows;
       this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
       this.chain = chain;
+      this.pacer.clear();
+      this.ready = [];
+      this.shown = undefined;
+      this.stillTaken = '';
       this.osd.forget();
       this.history.clear();
       this.stopRewind();
@@ -326,6 +357,11 @@ export class Player {
     if (!this.source || !this.chain) return;
     const begin = performance.now();
     const { video, feed } = this.source;
+    // A still tape shows it differently, see captureThroughCanvas.
+    const { tape } = this.settings;
+    const still = `still ${tape.on && tape.rate === 0}`;
+    if (!video && this.stillTaken === still) return;
+    this.stillTaken = field === 'both' ? still : '';
     if (this.deck.ownRewind) {
       const slot = this.captureReverse();
       if (slot !== undefined) this.meter.taken(performance.now() - begin, slot);
@@ -490,7 +526,8 @@ export class Player {
     const { width, height } = this.outputSize();
     this.fitCanvas(width, height);
     if (this.beaming) {
-      this.expose(view, false);
+      this.pacer.flush();
+      this.exposeNow(view);
       this.sweep();
       return;
     }
@@ -508,36 +545,61 @@ export class Player {
     return true;
   }
 
-  /** Draws the field that the beam will show. Without a view it is the same picture once more. */
-  private expose(view: View | undefined, next: boolean): void {
-    const { width, height } = this.outputSize();
-    const resized = this.fitCanvas(width, height);
+  /** Draws a field aside for the beam, in a free slot or the given one. */
+  private expose(view: View, slot?: number): Exposed {
+    const used = [this.shown?.now, this.shown?.before, ...this.ready.map((r) => r.light)].map((l) => l?.slot);
+    slot ??= Array.from({ length: LIGHT_SLOTS }, (_, i) => i).find((i) => !used.includes(i))
+      ?? this.ready.shift()!.light.slot;
+    const size = this.outputSize();
     // The eye adds the light of both fields here, so nothing has to pretend that.
     const display = { ...this.options.display, scan: this.plan.scan, afterglow: 0 };
-    this.chain!.expose({ width, height }, resized || this.beamField < 0 ? view ?? this.lastView : view, display, next);
-    if (view) this.lastView = view;
+    this.chain!.expose(slot, size, view, display);
+    this.lastView = view;
+    return { slot, ...size };
+  }
+
+  /** Replaces what the beam draws at once, for example when the picture is paused or gets another size. */
+  private exposeNow(view: View): void {
+    this.ready = [];
+    const now = this.expose(view, this.shown?.now.slot);
+    const before = this.shown?.before ?? now;
+    this.shown = { now, before: before.width === now.width && before.height === now.height ? before : now };
   }
 
   private sweep(): void {
-    const to = this.clock.time - Math.floor(this.clock.time + 1e-6);
-    this.chain!.sweep(this.context.getCurrentTexture(), {
-      from: to - 1 / this.clock.steps, to, length: this.options.beam,
+    const { shown, clock } = this;
+    if (!shown) return;
+    this.fitCanvas(shown.now.width, shown.now.height);
+    this.chain!.sweep(this.context.getCurrentTexture(), shown.now.slot, shown.before.slot, {
+      to: clock.time - Math.floor(clock.time + 1e-6), steps: clock.steps, length: this.options.beam, soft: this.options.softBeam,
     });
   }
 
-  /** Has to be called for every refresh. `view` is there when a new picture has been computed. */
-  private present(field: number, view: View | undefined): void {
-    if (!this.beaming) {
-      this.beamField = -1;
-      if (view) this.show(view);
-      return;
-    }
+  /** Has to be called for every refresh while the beam is visible. Only shows what is finished already. */
+  private moveBeam(field: number): void {
     if (this.processed < 0) return;
-    if (view || field !== this.beamField) this.expose(view, field !== this.beamField);
-    this.beamField = field;
+    if (!this.shown) this.exposeNow(this.lastView);
+    if (field !== this.beamField) {
+      let now = this.shown!.now;
+      while (this.ready.length && this.ready[0]!.field <= field) now = this.ready.shift()!.light;
+      this.shown = { now, before: this.shown!.now };
+      this.beamField = field;
+    }
     this.sweep();
     this.sweeps.push(performance.now());
     if (this.sweeps.length > 3000) this.sweeps.splice(0, 1500);
+  }
+
+  /** Runs a part of the work and measures how long the GPU needs for it. */
+  private timed(run: () => void): () => void {
+    return () => {
+      const begin = performance.now();
+      run();
+      void this.device!.queue.onSubmittedWorkDone().then(() => {
+        const now = performance.now();
+        this.partTimes.push({ at: now, ms: now - begin });
+      });
+    };
   }
 
   /** Scanlines and everything else of a tube need the real pixels of the screen. Otherwise one pixel per row is enough. */
@@ -553,23 +615,43 @@ export class Player {
     return { width: Math.round(SOURCE_WIDTH * (w.x1 - w.x0)), height: w.row1 - w.row0 };
   }
 
-  private process(frame: number, oneField: boolean): void {
+  /** Computes a frame, either at once or in parts that are finished at the time `due`. */
+  private process(frame: number, oneField: boolean, due?: number): void {
     const chain = this.chain!;
     const sound = this.running ? this.sound : undefined;
-    const begin = performance.now();
-    const alone = this.pending === 0;
+    const phase = sound && this.soundPhase;
     this.updateDisplay();
-    chain.process(frame, this.settings, sound && this.soundPhase, oneField);
-    sound?.finish(chain, frame, this.soundPhase);
     this.processed = frame;
-    this.times.push(begin);
-    this.pending++;
-    void this.device!.queue.onSubmittedWorkDone().then(() => {
-      if (this.chain !== chain) return;
-      this.pending--;
-      if (alone) this.frameMs += (performance.now() - begin - this.frameMs) * (this.frameMs ? 0.1 : 1);
+    this.times.push(performance.now());
+    let begin = 0;
+    let alone = false;
+    const start = () => {
+      begin = performance.now();
+      alone = this.pending === 0;
+    };
+    const finish = () => {
+      sound?.finish(chain, frame, phase);
+      this.pending++;
+      void this.device!.queue.onSubmittedWorkDone().then(() => {
+        if (this.chain !== chain) return;
+        this.pending--;
+        // Parts that wait for each other say nothing about the time of a whole frame.
+        if (alone && due === undefined) this.frameMs += (performance.now() - begin - this.frameMs) * (this.frameMs ? 0.1 : 1);
+      });
+      this.onFrame(chain);
+    };
+    if (due === undefined) {
+      start();
+      chain.process(frame, this.settings, phase, oneField);
+      finish();
+      return;
+    }
+    const parts = chain.parts(frame, this.settings, phase, oneField).map((part) => this.timed(part));
+    const last = parts.pop()!;
+    this.pacer.add(due, ...parts, () => {
+      last();
+      finish();
     });
-    this.onFrame(chain);
   }
 
   /** Reacts when the picture falls behind for a while. */
@@ -599,16 +681,21 @@ export class Player {
     this.followRewind();
     const { settings } = this;
     const field = this.clock.tick(now, std.frameRate * 2, this.options.follow && !this.tight, this.beaming);
+    // First the beam, whose picture is ready, then the work for the fields to come.
+    const beaming = this.beaming && this.processed >= 0;
+    if (beaming) this.moveBeam(field);
+    else {
+      this.pacer.flush();
+      this.shown = undefined;
+      this.beamField = -1;
+    }
 
     if (!this.running) {
-      if (!this.dirty || this.pending >= MAX_PENDING) {
-        this.present(field, undefined);
-        return;
-      }
+      if (!this.dirty || this.pending >= MAX_PENDING) return;
       this.dirty = false;
       this.capture('both');
       this.process(Math.max(this.processed, 0), false);
-      this.present(field, display.scan === 'off' ? 'woven' : 'first-field');
+      this.show(display.scan === 'off' ? 'woven' : 'first-field');
       return;
     }
 
@@ -636,7 +723,7 @@ export class Player {
       this.judgeSpeed(performance.now());
     }
     if (field === this.field || this.pending >= MAX_PENDING) {
-      this.present(field, undefined);
+      this.pacer.work(this.clock.time, this.clock.steps);
       return;
     }
     this.field = field;
@@ -649,8 +736,14 @@ export class Player {
     } else if (plan.captureSecond) {
       this.capture(1);
     }
-    if (plan.process) this.process(plan.frame, oneField);
-    this.present(field, plan.view === 'keep' ? undefined : oneField ? 'first-field' : plan.view);
+    const due = beaming ? field + BEAM_DELAY : undefined;
+    if (plan.process) this.process(plan.frame, oneField, due);
+    if (plan.view !== 'keep') {
+      const view = oneField ? 'first-field' : plan.view;
+      if (due === undefined) this.show(view);
+      else this.pacer.add(due, this.timed(() => this.ready.push({ field: due, light: this.expose(view) })));
+    }
+    if (beaming) this.pacer.work(this.clock.time, this.clock.steps, plan.captureFirst || plan.captureSecond ? 1 : 0);
   };
 }
 

@@ -13,7 +13,7 @@ import { PERFECT_TUBE, glassSize, isBent, needsTube, packTube } from './tube';
 import type { TubeSettings } from './tube';
 import { packBeam } from './beam';
 import type { BeamStep } from './beam';
-import type { Area } from '../signal/window';
+import type { Area, RasterWindow } from '../signal/window';
 import type { ImpairmentSettings } from '../signal/settings';
 import { activeLines, packParams, paramsStruct } from './params';
 import type { ChainSettings } from './params';
@@ -115,6 +115,9 @@ export interface MovingPicture {
   rotation: number;
 }
 
+/** Two fields are on the screen and two more are being prepared. */
+export const LIGHT_SLOTS = 4;
+
 export interface Chain {
   readonly std: Standard;
   /** Copies the current source picture for the first field (0), the second (1) or both. */
@@ -140,18 +143,23 @@ export interface Chain {
    */
   process(frame: number, settings: ChainSettings, sound?: Carriers, oneField?: boolean): void;
   /**
+   * The same as `process`, cut into parts that can be spread over several refreshes. They have to run in this
+   * order. Until the last one has run, `show` and `expose` draw the frame before.
+   */
+  parts(frame: number, settings: ChainSettings, sound?: Carriers, oneField?: boolean): (() => void)[];
+  /**
    * Sound carriers of the last frame as received, for `SoundReceiver`. Only with the channel on.
    * Covers only the first field if nothing else was computed.
    */
   readSound(frame: number): Promise<Carriers>;
   show(target: GPUTexture, view: View, display: DisplaySettings): void;
+  /** Draws a field aside for `sweep`, in one of `LIGHT_SLOTS` places. */
+  expose(slot: number, size: { width: number; height: number }, view: View, display: DisplaySettings): void;
   /**
-   * Draws a field aside for `sweep`. `next` starts a new field, so the last one becomes the previous one.
-   * Without a view the picture stays the same.
+   * Draws what the beam lights up during one refresh, from the current field and the one before. The target
+   * has to be as large as the current one.
    */
-  expose(size: { width: number; height: number }, view: View | undefined, display: DisplaySettings, next: boolean): void;
-  /** Draws what the beam lights up during one refresh. The target has to be as large as the exposed field. */
-  sweep(target: GPUTexture, step: BeamStep): void;
+  sweep(target: GPUTexture, now: number, before: number, step: BeamStep): void;
   readSignal(point: ProbePoint, ranges: { start: number; length: number }[]): Promise<Float32Array[]>;
   readTiming(): Promise<TimingReadout>;
   /** GPU time of each stage of the last frame in milliseconds. Empty where the browser cannot measure it. */
@@ -360,9 +368,9 @@ export async function createChain(
     fragment: { module: beamModule, entryPoint: 'sweep', targets: [{ format }] },
   });
   const beamBuffer = uniform(32);
-  /** The current field and the one before, as they would look on the screen. */
-  let fields: { textures: GPUTexture[]; now: number; before: number; groups: Map<string, GPUBindGroup> } | undefined;
-  let beamWindow = rasterWindow(std, PLAIN_DISPLAY);
+  /** Finished fields, as they would look on the screen. */
+  const exposed: { texture: GPUTexture; window: RasterWindow }[] = [];
+  const sweepGroups = new Map<string, GPUBindGroup>();
   const viewBuffer = uniform(48);
   const tubeBuffer = uniform(128);
   /** Linear light needs more than 8 bits. */
@@ -449,6 +457,91 @@ export async function createChain(
     staging.destroy();
     let at = 0;
     return ranges.map((r) => all.subarray(at, (at += r.length)));
+  }
+
+  /** The work for one frame in the order in which it has to run. `split` cuts the long stages. */
+  function parts(
+    frame: number, settings: ChainSettings, sound: Carriers | undefined, oneField = false, split = false,
+  ): (() => void)[] {
+    const { encoder: e, impairments: i, decoder: d, tape, channel } = settings;
+    const list: (() => void)[] = [];
+    const add = (stage: Stage, groups: Step[][], before?: () => void) => {
+      (split ? groups : [groups.flat()]).forEach((steps, k) => list.push(() => {
+        if (k === 0) before?.();
+        const encoder = device.createCommandEncoder();
+        dispatch(encoder, stage, steps);
+        device.queue.submit([encoder.finish()]);
+      }));
+    };
+    add('encoder', [[step('encode')]], () => {
+      const key = [e.chromaBandwidth, i.bandwidth, d.separation].join();
+      if (key !== designed) {
+        designed = key;
+        const filters = designFilters(std, e, i, d);
+        FILTER_ORDER.forEach((name, k) =>
+          device.queue.writeBuffer(coeffs, k * TAPS * 4, filters[name] as Float32Array<ArrayBuffer>));
+      }
+      if (tape.on && designedTape !== tape.speed) {
+        designedTape = tape.speed;
+        const f = tapeFilters(std, tape.speed);
+        uploadWide({ tapeRecord: f.record, tapeHeads: f.heads, tapePlay: f.play, tapeChroma: f.chroma });
+      }
+      const channelKey = [channel.palSound, channel.tuning, channel.stereo].join();
+      if (channel.on && designedChannel !== channelKey) {
+        designedChannel = channelKey;
+        const f = channelFilters(std, channel);
+        uploadWide({ channelVideo: f.video, channelReceiver: f.receiver, channelNarrow: f.narrow, channelSound: f.tone, channelSecond: f.second });
+      }
+
+      timed = new Set();
+      lines = activeLines(std, oneField);
+      device.queue.writeBuffer(params, 0, packParams(std, frame, settings, 0, oneField));
+    });
+    let signal = encoded;
+    if (tape.on) {
+      for (let g = 0; g < tape.generations; g++) {
+        // Every copy has its own settings, which only change between two submissions.
+        add('tape', [
+          [step('record', signal), step('joinBlocks'), step('readCarrier')],
+          [step('readColor', signal), step('deemphasize'), step('assemble')],
+        ], () => {
+          const m = tapeMotion(std, tape, frame, g);
+          device.queue.writeBuffer(params, 0, packParams(std, frame, settings, g, oneField));
+          device.queue.writeBuffer(motion, 0, m.lines as Float32Array<ArrayBuffer>);
+          device.queue.writeBuffer(envelope, 0, m.envelope as Float32Array<ArrayBuffer>);
+        });
+        signal = taped;
+      }
+    }
+    const used = { tape: signal, cable: signal, receiver: signal };
+    const damaged = impairments(i, signal);
+    if (damaged.steps.length) add('impairments', [damaged.steps]);
+    signal = used.cable = damaged.output;
+    if (channel.on) {
+      add('channel', [
+        [step('transmit', signal)], [step('tune')],
+        [step('averageLines'), step('findCarrier'), step('detect'), step('takeSound')],
+      ], () => {
+        const silence = new Float32Array(soundValues);
+        device.queue.writeBuffer(soundPhase, 0, (sound?.first ?? silence) as Float32Array<ArrayBuffer>);
+        second = hasSecondCarrier(std, channel);
+        if (second) device.queue.writeBuffer(soundPhase, soundValues * 4, (sound?.second ?? silence) as Float32Array<ArrayBuffer>);
+      });
+      signal = received;
+    }
+    used.receiver = signal;
+    add('decoder', [
+      [step('findPulses', signal), step('runFlywheel'), step('measureLines', signal), step('settle')],
+      [step('decode', signal)],
+    ]);
+    const decode = list.pop()!;
+    list.push(() => {
+      decode();
+      // Until now, the screen could still draw the last frame again.
+      rasterKey = '';
+      Object.assign(points, used);
+    });
+    return list;
   }
 
   function show(target: GPUTexture, view: View, settings: DisplaySettings): void {
@@ -596,73 +689,11 @@ export async function createChain(
       encoder.copyTextureToTexture({ texture: pictures[0] }, { texture: pictures[1] }, size);
       device.queue.submit([encoder.finish()]);
     },
-    process(frame, settings, sound, oneField = false) {
-      const { encoder: e, impairments: i, decoder: d } = settings;
-      const key = [e.chromaBandwidth, i.bandwidth, d.separation].join();
-      if (key !== designed) {
-        designed = key;
-        const filters = designFilters(std, e, i, d);
-        FILTER_ORDER.forEach((name, k) =>
-          device.queue.writeBuffer(coeffs, k * TAPS * 4, filters[name] as Float32Array<ArrayBuffer>));
-      }
-      const { tape, channel } = settings;
-      if (tape.on && designedTape !== tape.speed) {
-        designedTape = tape.speed;
-        const f = tapeFilters(std, tape.speed);
-        uploadWide({ tapeRecord: f.record, tapeHeads: f.heads, tapePlay: f.play, tapeChroma: f.chroma });
-      }
-      const channelKey = [channel.palSound, channel.tuning, channel.stereo].join();
-      if (channel.on && designedChannel !== channelKey) {
-        designedChannel = channelKey;
-        const f = channelFilters(std, channel);
-        uploadWide({ channelVideo: f.video, channelReceiver: f.receiver, channelNarrow: f.narrow, channelSound: f.tone, channelSecond: f.second });
-      }
-
-      timed = new Set();
-      rasterKey = '';
-      lines = activeLines(std, oneField);
-      device.queue.writeBuffer(params, 0, packParams(std, frame, settings, 0, oneField));
-      let encoder = device.createCommandEncoder();
-      dispatch(encoder, 'encoder', [step('encode')]);
-      let signal = encoded;
-      if (tape.on) {
-        for (let g = 0; g < tape.generations; g++) {
-          // Every copy has its own settings, which only change between two submissions.
-          device.queue.submit([encoder.finish()]);
-          const m = tapeMotion(std, tape, frame, g);
-          device.queue.writeBuffer(params, 0, packParams(std, frame, settings, g, oneField));
-          device.queue.writeBuffer(motion, 0, m.lines as Float32Array<ArrayBuffer>);
-          device.queue.writeBuffer(envelope, 0, m.envelope as Float32Array<ArrayBuffer>);
-          encoder = device.createCommandEncoder();
-          dispatch(encoder, 'tape', [
-            step('record', signal), step('joinBlocks'), step('readCarrier'), step('readColor', signal),
-            step('deemphasize'), step('assemble'),
-          ]);
-          signal = taped;
-        }
-      }
-      points.tape = signal;
-      const damaged = impairments(i, signal);
-      if (damaged.steps.length) dispatch(encoder, 'impairments', damaged.steps);
-      signal = damaged.output;
-      points.cable = signal;
-      if (channel.on) {
-        const silence = new Float32Array(soundValues);
-        device.queue.writeBuffer(soundPhase, 0, (sound?.first ?? silence) as Float32Array<ArrayBuffer>);
-        second = hasSecondCarrier(std, channel);
-        if (second) device.queue.writeBuffer(soundPhase, soundValues * 4, (sound?.second ?? silence) as Float32Array<ArrayBuffer>);
-        dispatch(encoder, 'channel', [
-          step('transmit', signal), step('tune'), step('averageLines'), step('findCarrier'), step('detect'),
-          step('takeSound'),
-        ]);
-        signal = received;
-      }
-      points.receiver = signal;
-      dispatch(encoder, 'decoder', [
-        step('findPulses', signal), step('runFlywheel'), step('measureLines', signal), step('settle'),
-        step('decode', signal),
-      ]);
-      device.queue.submit([encoder.finish()]);
+    process(frame, settings, sound, oneField) {
+      for (const part of parts(frame, settings, sound, oneField, false)) part();
+    },
+    parts(frame, settings, sound, oneField) {
+      return parts(frame, settings, sound, oneField, true);
     },
     async readSound(frame) {
       const values = lines === std.lines
@@ -674,44 +705,39 @@ export async function createChain(
       return other ? { first: first!, second: other } : { first: first! };
     },
     show,
-    expose({ width, height }, view, settings, next) {
-      const old = fields?.textures[0];
-      if (!fields || old!.width !== width || old!.height !== height) {
-        fields?.textures.forEach((t) => t.destroy());
-        const textures = [0, 1].map(() => device.createTexture({
+    expose(slot, { width, height }, view, settings) {
+      let texture = exposed[slot]?.texture;
+      if (texture?.width !== width || texture.height !== height) {
+        texture?.destroy();
+        sweepGroups.clear();
+        texture = device.createTexture({
           size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-        }));
-        fields = { textures, now: 0, before: 0, groups: new Map() };
-        next = false;
+        });
       }
-      if (next) fields.before = fields.now;
-      if (!view) return;
-      // The previous field keeps its texture.
-      if (next) fields.now = 1 - fields.before;
-      beamWindow = rasterWindow(std, settings);
-      show(fields.textures[fields.now]!, view, settings);
+      exposed[slot] = { texture, window: rasterWindow(std, settings) };
+      show(texture, view, settings);
     },
-    sweep(target, step) {
-      if (!fields) return;
-      const { textures, now, before, groups } = fields;
-      const key = `${now}${before}`;
-      if (!groups.has(key)) {
-        groups.set(key, device.createBindGroup({
+    sweep(target, now, before, step) {
+      const [current, last] = [exposed[now], exposed[before]];
+      if (!current || !last) return;
+      const key = `${now} ${before}`;
+      if (!sweepGroups.has(key)) {
+        sweepGroups.set(key, device.createBindGroup({
           layout: sweeping.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: beamBuffer } },
-            { binding: 1, resource: textures[now]!.createView() },
-            { binding: 2, resource: textures[before]!.createView() },
+            { binding: 1, resource: current.texture.createView() },
+            { binding: 2, resource: last.texture.createView() },
           ],
         }));
       }
-      device.queue.writeBuffer(beamBuffer, 0, packBeam(std, beamWindow, step));
+      device.queue.writeBuffer(beamBuffer, 0, packBeam(std, current.window, step));
       const encoder = device.createCommandEncoder();
       const render = encoder.beginRenderPass({
         colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
       });
       render.setPipeline(sweeping);
-      render.setBindGroup(0, groups.get(key)!);
+      render.setBindGroup(0, sweepGroups.get(key)!);
       render.draw(3);
       render.end();
       device.queue.submit([encoder.finish()]);
@@ -759,7 +785,7 @@ export async function createChain(
     },
     destroy() {
       raster?.texture.destroy();
-      fields?.textures.forEach((t) => t.destroy());
+      exposed.forEach((e) => e?.texture.destroy());
       clock?.destroy();
       clockBuffer?.destroy();
       [...buffers, params, viewBuffer, tubeBuffer, beamBuffer, halfway, glow, beamLoad, fitBuffer, osd, ...pictures, ...slots, ...smallSlots.map((s) => s.texture)].forEach((r) => r.destroy());

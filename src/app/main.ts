@@ -73,6 +73,7 @@ const options = (): PlayerOptions => ({
   motion: values.motion === 'video' && source?.video ? 'video' : 'film',
   follow: values.pace !== 'exact',
   beam: values['beam.on'] === true ? Number(values.beamPct) / 100 : 0,
+  softBeam: values.beamEdge === 'soft',
   fit: values.fit === 'letterbox' ? 'letterbox' : 'crop',
   display: toDisplay(values),
   osd: toOsd(values),
@@ -688,7 +689,7 @@ setInterval(() => {
     load.value = 0;
     return;
   }
-  const { rate, wanted, frameMs, fast, screenRate, steps, sweeps } = player.stats;
+  const { rate, wanted, frameMs, fast, screenRate, steps, sweeps, longestMs } = player.stats;
   const v = player.meter.stats;
   get('video-rate').hidden = !v;
   if (v) get('video-rate').textContent = describeVideo(v);
@@ -696,7 +697,7 @@ setInterval(() => {
   load.value = Math.min(1, share);
   line.textContent = `Now ${Math.min(rate, wanted).toFixed(0)} of ${wanted.toFixed(0)} frames/s, ${frameMs.toFixed(0)} ms per frame`
     + `${fast ? '. Preview is Fast.' : '.'}`
-    + (sweeps ? ` The beam moves in ${steps.toFixed(1)} steps per field, ${sweeps.toFixed(0)} of ${screenRate.toFixed(0)} per second.` : '');
+    + (sweeps ? ` The beam moves in ${steps.toFixed(1)} steps per field, ${sweeps.toFixed(0)} of ${screenRate.toFixed(0)} per second. The longest part of the work took ${longestMs.toFixed(1)} of ${(1000 / screenRate).toFixed(1)} ms.` : '');
 }, 500);
 
 /** One line about the video, which can be the slow part even if the simulation is fast. */
@@ -713,7 +714,7 @@ function describeVideo(v: VideoStats): string {
 
 get('copy-status').addEventListener('click', async () => {
   if (!player) return;
-  const { rate, wanted, frameMs, fast, screenRate, steps, sweeps } = player.stats;
+  const { rate, wanted, frameMs, fast, screenRate, steps, sweeps, longestMs } = player.stats;
   const v = player.meter.stats;
   const text = [
     `video-simulator status, ${new Date().toISOString()}`,
@@ -722,7 +723,7 @@ get('copy-status').addEventListener('click', async () => {
     `${rate.toFixed(1)} of ${wanted.toFixed(1)} frames/s, ${frameMs.toFixed(1)} ms per frame${fast ? ', fast' : ''}`,
     v ? `${describeVideo(v)} ${v.takeMs.toFixed(1)} ms each.` : 'No video.',
     `Screen ${innerWidth} × ${innerHeight} at ${devicePixelRatio}, ${screenRate.toFixed(1)} Hz`,
-    `Moving beam: ${sweeps ? `${steps.toFixed(2)} steps per field, ${sweeps.toFixed(1)} per second` : 'off'}`,
+    `Moving beam: ${sweeps ? `${steps.toFixed(2)} steps per field, ${sweeps.toFixed(1)} per second, longest part ${longestMs.toFixed(1)} of ${(1000 / screenRate).toFixed(1)} ms, edge ${values.beamEdge}` : 'off'}`,
     `${standard().name}, fields ${options().motion}, ${(wanted * 2).toFixed(1)} per second, scanlines ${options().display.scan}, drawn ${player.drawnSize.width} × ${player.drawnSize.height}`,
   ].join('\n');
   const button = get('copy-status');
