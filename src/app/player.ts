@@ -1,6 +1,7 @@
 import { createChain } from '../gpu/chain';
 import type { Chain, DisplaySettings, MovingPicture, View } from '../gpu/chain';
 import { needsTube } from '../gpu/tube';
+import { MIN_STEPS } from '../gpu/beam';
 import type { ChainSettings } from '../gpu/params';
 import { SOURCE_WIDTH } from '../signal/picture';
 import type { Standard } from '../signal/standards';
@@ -32,6 +33,8 @@ export interface PlayerOptions {
   quality: 'auto' | 'exact' | 'fast';
   /** Gives every field the same number of screen refreshes, even if they then come a little faster. */
   follow: boolean;
+  /** How long the moving beam makes white shine, as a share of a field, or 0 without a visible beam. */
+  beam: number;
   /** A probe needs both fields. */
   probing: boolean;
 }
@@ -45,6 +48,9 @@ export interface PlayerStats {
   fast: boolean;
   /** Refresh rate of the screen in Hz, 0 while unknown. */
   screenRate: number;
+  /** Refreshes per field, and how many refreshes per second really show the moving beam; 0 without it. */
+  steps: number;
+  sweeps: number;
 }
 
 /** At most this many frames may wait for the GPU; further ones are dropped. */
@@ -113,6 +119,10 @@ export class Player {
   /** Moments of the last pictures, and since when they count. */
   private times: number[] = [];
   private since = performance.now();
+  /** Field that the beam draws now, or -1 before the first one. */
+  private beamField = -1;
+  /** Moments of the last refreshes with the beam. */
+  private sweeps: number[] = [];
   private frameMs = 0;
   private slow = false;
   private reported = false;
@@ -157,6 +167,7 @@ export class Player {
   get stats(): PlayerStats {
     const now = performance.now();
     this.times = this.times.filter((t) => now - t < RATE_WINDOW_MS);
+    this.sweeps = this.sweeps.filter((t) => now - t < RATE_WINDOW_MS);
     const span = Math.min(RATE_WINDOW_MS, Math.max(now - this.since, 1));
     return {
       rate: (this.times.length * 1000) / span,
@@ -164,6 +175,8 @@ export class Player {
       frameMs: this.frameMs,
       fast: this.fast,
       screenRate: this.clock.screenRate,
+      steps: this.clock.steps,
+      sweeps: this.beaming ? (this.sweeps.length * 1000) / RATE_WINDOW_MS : 0,
     };
   }
 
@@ -174,6 +187,11 @@ export class Player {
 
   private get fast(): boolean {
     return this.options.quality === 'fast' || (this.options.quality === 'auto' && this.slow);
+  }
+
+  /** The beam is visible: it is switched on and the screen is fast enough. */
+  private get beaming(): boolean {
+    return this.options.beam > 0 && this.clock.steps >= MIN_STEPS && !this.comparing;
   }
 
   private get plan(): PreviewPlan {
@@ -290,7 +308,7 @@ export class Player {
       this.osd.forget();
       this.history.clear();
       this.stopRewind();
-      this.captured = this.processed = this.field = this.soundFrame = -1;
+      this.captured = this.processed = this.field = this.soundFrame = this.beamField = -1;
       this.restartClock();
       this.pending = 0;
       this.clock.restart(0);
@@ -470,14 +488,56 @@ export class Player {
   private show(view: View): void {
     this.lastView = view;
     const { width, height } = this.outputSize();
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+    this.fitCanvas(width, height);
+    if (this.beaming) {
+      this.expose(view, false);
+      this.sweep();
+      return;
     }
     const original = view === 'second-field' ? 'original-second' : 'original';
     this.chain!.show(this.context.getCurrentTexture(), this.comparing ? original : view, {
       ...this.options.display, scan: this.plan.scan,
     });
+  }
+
+  /** Returns whether the size has changed. */
+  private fitCanvas(width: number, height: number): boolean {
+    if (this.canvas.width === width && this.canvas.height === height) return false;
+    this.canvas.width = width;
+    this.canvas.height = height;
+    return true;
+  }
+
+  /** Draws the field that the beam will show. Without a view it is the same picture once more. */
+  private expose(view: View | undefined, next: boolean): void {
+    const { width, height } = this.outputSize();
+    const resized = this.fitCanvas(width, height);
+    // The eye adds the light of both fields here, so nothing has to pretend that.
+    const display = { ...this.options.display, scan: this.plan.scan, afterglow: 0 };
+    this.chain!.expose({ width, height }, resized || this.beamField < 0 ? view ?? this.lastView : view, display, next);
+    if (view) this.lastView = view;
+  }
+
+  private sweep(): void {
+    const to = this.clock.time - Math.floor(this.clock.time + 1e-6);
+    this.chain!.sweep(this.context.getCurrentTexture(), {
+      from: to - 1 / this.clock.steps, to, length: this.options.beam,
+    });
+  }
+
+  /** Has to be called for every refresh. `view` is there when a new picture has been computed. */
+  private present(field: number, view: View | undefined): void {
+    if (!this.beaming) {
+      this.beamField = -1;
+      if (view) this.show(view);
+      return;
+    }
+    if (this.processed < 0) return;
+    if (view || field !== this.beamField) this.expose(view, field !== this.beamField);
+    this.beamField = field;
+    this.sweep();
+    this.sweeps.push(performance.now());
+    if (this.sweeps.length > 3000) this.sweeps.splice(0, 1500);
   }
 
   /** Scanlines and everything else of a tube need the real pixels of the screen. Otherwise one pixel per row is enough. */
@@ -538,14 +598,17 @@ export class Player {
     this.deck.tick();
     this.followRewind();
     const { settings } = this;
-    const field = this.clock.tick(now, std.frameRate * 2, this.options.follow && !this.tight);
+    const field = this.clock.tick(now, std.frameRate * 2, this.options.follow && !this.tight, this.beaming);
 
     if (!this.running) {
-      if (!this.dirty || this.pending >= MAX_PENDING) return;
+      if (!this.dirty || this.pending >= MAX_PENDING) {
+        this.present(field, undefined);
+        return;
+      }
       this.dirty = false;
       this.capture('both');
       this.process(Math.max(this.processed, 0), false);
-      this.show(display.scan === 'off' ? 'woven' : 'first-field');
+      this.present(field, display.scan === 'off' ? 'woven' : 'first-field');
       return;
     }
 
@@ -572,7 +635,10 @@ export class Player {
       this.soundFrame = frame;
       this.judgeSpeed(performance.now());
     }
-    if (field === this.field || this.pending >= MAX_PENDING) return;
+    if (field === this.field || this.pending >= MAX_PENDING) {
+      this.present(field, undefined);
+      return;
+    }
     this.field = field;
     this.dirty = false;
     const { oneField, motion, scan } = this.plan;
@@ -584,7 +650,7 @@ export class Player {
       this.capture(1);
     }
     if (plan.process) this.process(plan.frame, oneField);
-    if (plan.view !== 'keep') this.show(oneField ? 'first-field' : plan.view);
+    this.present(field, plan.view === 'keep' ? undefined : oneField ? 'first-field' : plan.view);
   };
 }
 
@@ -600,5 +666,5 @@ function drawable(source: Source, frame: Frame | undefined): Source {
 /** Everything that decides how long a frame takes. */
 function workload(o: PlayerOptions): string {
   const { tape, channel } = o.settings;
-  return [o.std.name, o.motion, o.follow, o.display.scan, o.quality, o.probing, tape.on && tape.generations, channel.on].join();
+  return [o.std.name, o.motion, o.follow, o.display.scan, o.quality, o.probing, o.beam > 0, tape.on && tape.generations, channel.on].join();
 }

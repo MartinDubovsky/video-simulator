@@ -293,6 +293,11 @@ export const BLOCKS: readonly Block[] = [
     ],
   },
   {
+    section: 'tube', id: 'beam', title: 'Moving beam', on: false,
+    help: 'Draws the picture from top to bottom in every field, as the electron beam does, so motion is as sharp as on a tube. It needs a screen with at least 100 Hz, better 240 Hz. The picture flickers and is darker. Do not use it if flickering light can cause you seizures or headaches.',
+    controls: [range('beamPct', 'Light time of white', 60, 20, 90, 5, '%')],
+  },
+  {
     section: 'tube', id: 'mask', title: 'Mask', on: false,
     help: 'The red, green and blue phosphors behind the mask. It needs at least three screen pixels for each group of colours, so it is made for a large screen and fades out on a phone.',
     controls: [

@@ -11,10 +11,13 @@ import { SOURCE_WIDTH } from '../signal/picture';
 import { rasterWindow } from '../signal/window';
 import { PERFECT_TUBE, glassSize, isBent, needsTube, packTube } from './tube';
 import type { TubeSettings } from './tube';
+import { packBeam } from './beam';
+import type { BeamStep } from './beam';
 import type { Area } from '../signal/window';
 import type { ImpairmentSettings } from '../signal/settings';
 import { activeLines, packParams, paramsStruct } from './params';
 import type { ChainSettings } from './params';
+import beamShader from './shaders/beam.wgsl?raw';
 import channelShader from './shaders/channel.wgsl?raw';
 import common from './shaders/common.wgsl?raw';
 import decodeShader from './shaders/decode.wgsl?raw';
@@ -142,6 +145,13 @@ export interface Chain {
    */
   readSound(frame: number): Promise<Carriers>;
   show(target: GPUTexture, view: View, display: DisplaySettings): void;
+  /**
+   * Draws a field aside for `sweep`. `next` starts a new field, so the last one becomes the previous one.
+   * Without a view the picture stays the same.
+   */
+  expose(size: { width: number; height: number }, view: View | undefined, display: DisplaySettings, next: boolean): void;
+  /** Draws what the beam lights up during one refresh. The target has to be as large as the exposed field. */
+  sweep(target: GPUTexture, step: BeamStep): void;
   readSignal(point: ProbePoint, ranges: { start: number; length: number }[]): Promise<Float32Array[]>;
   readTiming(): Promise<TimingReadout>;
   /** GPU time of each stage of the last frame in milliseconds. Empty where the browser cannot measure it. */
@@ -343,6 +353,16 @@ export async function createChain(
     vertex: { module: displayModule, entryPoint: 'fullscreen' },
     fragment: { module: displayModule, entryPoint: 'display', targets: [{ format }] },
   });
+  const beamModule = device.createShaderModule({ code: beamShader });
+  const sweeping = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: beamModule, entryPoint: 'cover' },
+    fragment: { module: beamModule, entryPoint: 'sweep', targets: [{ format }] },
+  });
+  const beamBuffer = uniform(32);
+  /** The current field and the one before, as they would look on the screen. */
+  let fields: { textures: GPUTexture[]; now: number; before: number; groups: Map<string, GPUBindGroup> } | undefined;
+  let beamWindow = rasterWindow(std, PLAIN_DISPLAY);
   const viewBuffer = uniform(48);
   const tubeBuffer = uniform(128);
   /** Linear light needs more than 8 bits. */
@@ -429,6 +449,44 @@ export async function createChain(
     staging.destroy();
     let at = 0;
     return ranges.map((r) => all.subarray(at, (at += r.length)));
+  }
+
+  function show(target: GPUTexture, view: View, settings: DisplaySettings): void {
+    device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, glassSize(settings.tube, target).height));
+    const w = rasterWindow(std, settings);
+    const { tube } = settings;
+    const bent = isBent(tube);
+    const [across, down] = [w.x1 - w.x0, w.row1 - w.row0];
+    const spareX = bent ? across * SPARE_SHARE : 0;
+    const spareRows = bent ? Math.ceil(down * SPARE_SHARE) : SPARE_ROWS;
+    const kept = [w.x0 - spareX, w.x1 + spareX, w.row0 - spareRows, down + 2 * spareRows] as const;
+    device.queue.writeBuffer(tubeBuffer, 0, packTube(tube, needsTube(tube, settings.scan), kept, target));
+    const picture = rasterFor(
+      Math.round(Math.min(target.width, MAX_RASTER_WIDTH) * (1 + (2 * spareX) / across)), kept[3]);
+    const encoder = device.createCommandEncoder();
+    const draw = (to: GPUTexture, pipeline: GPURenderPipeline, resources: GPUBindGroup, timing = {}) => {
+      const render = encoder.beginRenderPass({
+        colorAttachments: [{ view: to.createView(), loadOp: 'clear', storeOp: 'store' }],
+        ...timing,
+      });
+      render.setPipeline(pipeline);
+      render.setBindGroup(0, resources);
+      render.draw(3);
+      render.end();
+    };
+    const key = [...kept, settings.reveal, settings.area === 'full'].join();
+    const original = view === 'original' || view === 'original-second';
+    if (!original && key !== rasterKey) {
+      rasterKey = key;
+      draw(picture.texture, rasterize, rasterizeGroup);
+    }
+    if (!original && (tube.glow > 0 || tube.breathing > 0 || tube.spill > 0)) {
+      draw(halfway, spreadAcross, picture.spread);
+      draw(glow, spreadDown, spreadDownGroup);
+      draw(beamLoad, measureLoad, measureLoadGroup);
+    }
+    draw(target, display, picture.groups[view === 'original-second' ? 1 : 0]!, timestamps('display'));
+    device.queue.submit([encoder.finish()]);
   }
 
   return {
@@ -615,41 +673,47 @@ export async function createChain(
       const [first, other] = await read(soundOut, ranges);
       return other ? { first: first!, second: other } : { first: first! };
     },
-    show(target, view, settings) {
-      device.queue.writeBuffer(viewBuffer, 0, packView(std, view, settings, glassSize(settings.tube, target).height));
-      const w = rasterWindow(std, settings);
-      const { tube } = settings;
-      const bent = isBent(tube);
-      const [across, down] = [w.x1 - w.x0, w.row1 - w.row0];
-      const spareX = bent ? across * SPARE_SHARE : 0;
-      const spareRows = bent ? Math.ceil(down * SPARE_SHARE) : SPARE_ROWS;
-      const kept = [w.x0 - spareX, w.x1 + spareX, w.row0 - spareRows, down + 2 * spareRows] as const;
-      device.queue.writeBuffer(tubeBuffer, 0, packTube(tube, needsTube(tube, settings.scan), kept, target));
-      const picture = rasterFor(
-        Math.round(Math.min(target.width, MAX_RASTER_WIDTH) * (1 + (2 * spareX) / across)), kept[3]);
+    show,
+    expose({ width, height }, view, settings, next) {
+      const old = fields?.textures[0];
+      if (!fields || old!.width !== width || old!.height !== height) {
+        fields?.textures.forEach((t) => t.destroy());
+        const textures = [0, 1].map(() => device.createTexture({
+          size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        }));
+        fields = { textures, now: 0, before: 0, groups: new Map() };
+        next = false;
+      }
+      if (next) fields.before = fields.now;
+      if (!view) return;
+      // The previous field keeps its texture.
+      if (next) fields.now = 1 - fields.before;
+      beamWindow = rasterWindow(std, settings);
+      show(fields.textures[fields.now]!, view, settings);
+    },
+    sweep(target, step) {
+      if (!fields) return;
+      const { textures, now, before, groups } = fields;
+      const key = `${now}${before}`;
+      if (!groups.has(key)) {
+        groups.set(key, device.createBindGroup({
+          layout: sweeping.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: beamBuffer } },
+            { binding: 1, resource: textures[now]!.createView() },
+            { binding: 2, resource: textures[before]!.createView() },
+          ],
+        }));
+      }
+      device.queue.writeBuffer(beamBuffer, 0, packBeam(std, beamWindow, step));
       const encoder = device.createCommandEncoder();
-      const draw = (to: GPUTexture, pipeline: GPURenderPipeline, resources: GPUBindGroup, timing = {}) => {
-        const render = encoder.beginRenderPass({
-          colorAttachments: [{ view: to.createView(), loadOp: 'clear', storeOp: 'store' }],
-          ...timing,
-        });
-        render.setPipeline(pipeline);
-        render.setBindGroup(0, resources);
-        render.draw(3);
-        render.end();
-      };
-      const key = [...kept, settings.reveal, settings.area === 'full'].join();
-      const original = view === 'original' || view === 'original-second';
-      if (!original && key !== rasterKey) {
-        rasterKey = key;
-        draw(picture.texture, rasterize, rasterizeGroup);
-      }
-      if (!original && (tube.glow > 0 || tube.breathing > 0 || tube.spill > 0)) {
-        draw(halfway, spreadAcross, picture.spread);
-        draw(glow, spreadDown, spreadDownGroup);
-        draw(beamLoad, measureLoad, measureLoadGroup);
-      }
-      draw(target, display, picture.groups[view === 'original-second' ? 1 : 0]!, timestamps('display'));
+      const render = encoder.beginRenderPass({
+        colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      render.setPipeline(sweeping);
+      render.setBindGroup(0, groups.get(key)!);
+      render.draw(3);
+      render.end();
       device.queue.submit([encoder.finish()]);
     },
     readSignal(point, ranges) {
@@ -695,9 +759,10 @@ export async function createChain(
     },
     destroy() {
       raster?.texture.destroy();
+      fields?.textures.forEach((t) => t.destroy());
       clock?.destroy();
       clockBuffer?.destroy();
-      [...buffers, params, viewBuffer, tubeBuffer, halfway, glow, beamLoad, fitBuffer, osd, ...pictures, ...slots, ...smallSlots.map((s) => s.texture)].forEach((r) => r.destroy());
+      [...buffers, params, viewBuffer, tubeBuffer, beamBuffer, halfway, glow, beamLoad, fitBuffer, osd, ...pictures, ...slots, ...smallSlots.map((s) => s.texture)].forEach((r) => r.destroy());
     },
   };
 }

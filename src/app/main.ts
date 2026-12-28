@@ -1,5 +1,6 @@
 import './style.css';
 import type { Chain, ProbePoint } from '../gpu/chain';
+import { MIN_STEPS } from '../gpu/beam';
 import { complexSpectrum, spectrum } from '../probes/analysis';
 import { drawCarrier, drawLine, drawSpectrum, drawVectors } from '../probes/draw';
 import { colorBars, frequencySweep, zonePlate } from '../signal/picture';
@@ -47,11 +48,12 @@ const pointSelect = get<HTMLSelectElement>('point');
 
 const PATTERNS = { bars: colorBars, smpte: smpteBars, circle: circleCard, sweep: frequencySweep, rings: zonePlate };
 type PatternName = keyof typeof PATTERNS;
+const DEFAULT_PATTERN: PatternName = 'circle';
 type Probe = 'none' | 'line' | 'spectrum' | 'vectors';
 
 let values: Values = mergeStored(recall('settings', null));
 let source: Source | undefined;
-let pattern: PatternName | undefined = 'bars';
+let pattern: PatternName | undefined = DEFAULT_PATTERN;
 let probe: Probe = 'line';
 let point: ProbePoint = 'cable';
 let player: Player | undefined;
@@ -70,6 +72,7 @@ const options = (): PlayerOptions => ({
   // Nothing moves in a photo or a pattern, so one picture per frame is enough.
   motion: values.motion === 'video' && source?.video ? 'video' : 'film',
   follow: values.pace !== 'exact',
+  beam: values['beam.on'] === true ? Number(values.beamPct) / 100 : 0,
   fit: values.fit === 'letterbox' ? 'letterbox' : 'crop',
   display: toDisplay(values),
   osd: toOsd(values),
@@ -137,7 +140,7 @@ fileInput.addEventListener('change', async () => {
   // Started here, while the browser still counts this as an action of the user.
   const soundReady = file.type.startsWith('image/') ? undefined : setSound(true);
   // The video element is shared, so an old video has to go before a new one loads.
-  if (source?.video) usePattern('bars');
+  if (source?.video) usePattern(DEFAULT_PATTERN);
   try {
     const next = await fileSource(file, video);
     let note = '';
@@ -154,7 +157,7 @@ fileInput.addEventListener('change', async () => {
     await setPlaying(true);
   } catch (e) {
     say(e instanceof Error ? e.message : String(e));
-    if (!pattern) usePattern('bars');
+    if (!pattern) usePattern(DEFAULT_PATTERN);
   }
 });
 video.addEventListener('seeked', () => player?.refresh());
@@ -261,6 +264,14 @@ function change(id: string, value: Values[string]): void {
   // Patterns are drawn for the number of lines of a standard.
   if (standard() !== before && pattern) usePattern(pattern);
   applyValues();
+  if (id === 'beam.on') explainBeam();
+}
+
+/** Says why nothing changes on a slow screen. */
+function explainBeam(): void {
+  const { screenRate = 0, steps = 0 } = player?.stats ?? {};
+  const slow = values['beam.on'] === true && steps > 0 && steps < MIN_STEPS;
+  say(slow ? `The moving beam needs a screen with at least 100 Hz. The browser draws at ${screenRate.toFixed(0)} Hz here.` : '');
 }
 
 let lastOsd: string | undefined = JSON.stringify(toOsd(values));
@@ -677,14 +688,15 @@ setInterval(() => {
     load.value = 0;
     return;
   }
-  const { rate, wanted, frameMs, fast } = player.stats;
+  const { rate, wanted, frameMs, fast, screenRate, steps, sweeps } = player.stats;
   const v = player.meter.stats;
   get('video-rate').hidden = !v;
   if (v) get('video-rate').textContent = describeVideo(v);
   const share = (frameMs * wanted) / 1000;
   load.value = Math.min(1, share);
   line.textContent = `Now ${Math.min(rate, wanted).toFixed(0)} of ${wanted.toFixed(0)} frames/s, ${frameMs.toFixed(0)} ms per frame`
-    + `${fast ? '. Preview is Fast.' : '.'}`;
+    + `${fast ? '. Preview is Fast.' : '.'}`
+    + (sweeps ? ` The beam moves in ${steps.toFixed(1)} steps per field, ${sweeps.toFixed(0)} of ${screenRate.toFixed(0)} per second.` : '');
 }, 500);
 
 /** One line about the video, which can be the slow part even if the simulation is fast. */
@@ -701,7 +713,7 @@ function describeVideo(v: VideoStats): string {
 
 get('copy-status').addEventListener('click', async () => {
   if (!player) return;
-  const { rate, wanted, frameMs, fast, screenRate } = player.stats;
+  const { rate, wanted, frameMs, fast, screenRate, steps, sweeps } = player.stats;
   const v = player.meter.stats;
   const text = [
     `video-simulator status, ${new Date().toISOString()}`,
@@ -710,6 +722,7 @@ get('copy-status').addEventListener('click', async () => {
     `${rate.toFixed(1)} of ${wanted.toFixed(1)} frames/s, ${frameMs.toFixed(1)} ms per frame${fast ? ', fast' : ''}`,
     v ? `${describeVideo(v)} ${v.takeMs.toFixed(1)} ms each.` : 'No video.',
     `Screen ${innerWidth} × ${innerHeight} at ${devicePixelRatio}, ${screenRate.toFixed(1)} Hz`,
+    `Moving beam: ${sweeps ? `${steps.toFixed(2)} steps per field, ${sweeps.toFixed(1)} per second` : 'off'}`,
     `${standard().name}, fields ${options().motion}, ${(wanted * 2).toFixed(1)} per second, scanlines ${options().display.scan}, drawn ${player.drawnSize.width} × ${player.drawnSize.height}`,
   ].join('\n');
   const button = get('copy-status');
@@ -903,7 +916,7 @@ async function start(): Promise<void> {
     player.onFrame = onFrame;
     player.onError = say;
     player.onSlow = onSlow;
-    usePattern('bars');
+    usePattern(DEFAULT_PATTERN);
     await player.start();
     await setPlaying(true);
   } catch (e) {

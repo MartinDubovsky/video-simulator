@@ -1,5 +1,6 @@
 import { PLAIN_DISPLAY, createChain } from '../../src/gpu/chain';
 import type { DisplaySettings, View } from '../../src/gpu/chain';
+import { beamLight, beamTime } from '../../src/gpu/beam';
 import { PERFECT_TUBE } from '../../src/gpu/tube';
 import type { TubeSettings } from '../../src/gpu/tube';
 import type { ChainSettings } from '../../src/gpu/params';
@@ -111,7 +112,31 @@ async function checkTube(device: GPUDevice, std: Standard): Promise<Result> {
     light(await draw({ mask, maskStrength: 0.6, triads: 300 }))));
   const glow = await draw({ glow: 0.2 });
   const round = await draw({ corner: 0.3, curve: 0.05 });
+  // Two fields with the same picture, in four refreshes each.
+  const size = { width, height };
+  const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+  let beam = 0;
+  const beamRows = [0.15, 0.4, 0.6, 0.85];
+  const sum = beamRows.map(() => 0);
+  chain.expose(size, 'first-field', { ...PLAIN_DISPLAY, tube: { ...PERFECT_TUBE, corner: 0.001 } }, true);
+  for (let k = 0; k < 8; k++) {
+    if (k === 4) chain.expose(size, undefined, PLAIN_DISPLAY, true);
+    const step = { from: (k % 4) / 4 - 0.05, to: (k % 4) / 4 + 0.2, length: 0.6 };
+    const target = device.createTexture({ size: [width, height], format: 'rgba8unorm', usage });
+    chain.sweep(target, step);
+    const p = await readPicture(device, target);
+    beamRows.forEach((v, i) => {
+      const own = value(plain, width / 2, v * height) ** 2.2;
+      const got = value(p, width / 2, v * height) ** 2.2;
+      const hit = beamTime(std, (Math.floor(v * height) + 0.5) / height * std.activeRows);
+      // Nothing was exposed before, so the first field also counts as the previous one.
+      beam = Math.max(beam, Math.abs(got - beamLight(hit, own, own, step)));
+      if (k >= 4) sum[i]! += got / 4 / (own * 0.6);
+    });
+  }
+  const beamField = Math.max(...sum.map((s) => Math.abs(s - 1)));
   const errors = {
+    beam, beamField,
     plain: Math.max(near(own.x, 0.8), near(own.y, 0.8)),
     size: Math.max(near(edge(wide, 1, 0), own.x * 1.05), near(edge(wide, 0, 1), own.y * 0.95)),
     // Half way to the corner the sides are bent less than in the middle.
