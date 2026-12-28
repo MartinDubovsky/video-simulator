@@ -55,6 +55,8 @@ export function previewPlan(want: Omit<PreviewPlan, 'oneField'> & { probing: boo
 /** Largest change of the field rate for the sake of an even motion. 50 fields on a 60 Hz screen need 20 %. */
 const MAX_STRETCH = 0.21;
 const INTERVALS = 90;
+/** While the beam is drawn, the fields fall back by one refresh in this many seconds. */
+const SLIP_SECONDS = 10;
 
 /**
  * Counts TV fields. A tube shows every field for exactly the same time. A screen that refreshes 60 times
@@ -81,14 +83,30 @@ export class FieldClock {
     return this.refreshes ? this.screenRate / this.refreshes : this.wanted;
   }
 
+  /** How often the screen refreshes during a field, or 0 while that is unknown. */
+  get steps(): number {
+    return this.screenRate / this.fieldRate;
+  }
+
+  /** Time in fields. */
+  get time(): number {
+    return this.position;
+  }
+
   /** Continues with this field. */
   restart(field: number): void {
     this.position = field;
     this.last = undefined;
   }
 
-  /** Has to be called for every refresh with its time; returns the current field. */
-  tick(now: number, fieldRate: number, follow: boolean): number {
+  /**
+   * Has to be called for every refresh with its time; returns the current field.
+   *
+   * With `slip`, the fields drift slowly against the refreshes. An LCD changes the polarity of its pixels
+   * with every refresh. If a pixel flashed at every fourth one for hours, it would always be the same
+   * polarity, and an image could stay behind for a while.
+   */
+  tick(now: number, fieldRate: number, follow: boolean, slip = false): number {
     this.wanted = fieldRate;
     const passed = this.last === undefined ? 0 : Math.max(0, now - this.last);
     this.last = now;
@@ -99,9 +117,10 @@ export class FieldClock {
       if (refreshes) this.position = Math.round(this.position);
     }
     // Refreshes that were left out count as well, so that the fields keep their time.
-    this.position += refreshes
-      ? (passed > 0 ? Math.max(1, Math.round(passed / this.refreshMs)) : 0) / refreshes
-      : (passed * fieldRate) / 1000;
+    const count = passed > 0 && this.refreshMs ? Math.max(1, Math.round(passed / this.refreshMs)) : 0;
+    if (refreshes) this.position += (count / refreshes) * (slip ? 1 - 1 / (SLIP_SECONDS * this.screenRate) : 1);
+    // The beam has to move evenly, so it does not follow small errors of the time.
+    else this.position += ((slip && count ? count * this.refreshMs : passed) * fieldRate) / 1000;
     return Math.floor(this.position + 1e-6);
   }
 

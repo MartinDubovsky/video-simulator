@@ -14,6 +14,8 @@ const LIMITS = {
   // Tube checks: places in half pictures, then ratios of light.
   plain: 0.01, size: 0.006, pincushion: 0.008, trapezoid: 0.008, tilt: 0.008, uneven: 0.012, convergence: 0.004,
   breathing: 0.003, mask: 0.04, glow: 0, corner: 0,
+  // The moving beam against its formula, and the light of a whole field.
+  beam: 0.01, beamField: 0.02,
 };
 
 /** Largest colour error and noise, smallest sound quality in dB, per case. Damaged cases have their opposite limits. */

@@ -11,7 +11,7 @@ What happens to a video, sample by sample:
 3. **Impairments:** noise, bandwidth, reflection, interference, hum, phase error, level, sync clipping, jitter.
 4. **TV channel (optional):** AM vision and FM sound (stereo as A2 or BTSC) on one antenna, with reflections, noise, a tuner and a detector. A fault hits picture and sound together.
 5. **Decoder:** its own sync, colour reference and separation. Tearing, rolling, dot crawl and false colour arise by themselves.
-6. **Display:** cropped like a TV or the full signal with blanking and sync, on a picture tube with scanlines, mask, glow, curved glass, geometry errors, breathing and convergence errors.
+6. **Display:** cropped like a TV or the full signal with blanking and sync, on a picture tube with scanlines, a moving beam on fast screens, mask, glow, curved glass, geometry errors, breathing and convergence errors.
 
 Probes show the signal as a line, a spectrum or a vectorscope at six points. The result can be exported as MP4 with sound. Studio mode reduces all this to presets. The help window explains which signal every fault works on, and the Performance section tests what a device can handle. It also shows how many different pictures per second reach the signal. Motion runs at 50 or 60 fields per second, in step with the screen.
 

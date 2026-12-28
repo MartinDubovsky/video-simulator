@@ -188,6 +188,11 @@ export const HELP: Record<string, HelpEntry> = {
     how: 'Draws each line as a stripe with a soft edge, wider where it is bright, in linear light. Interlaced puts the lines of the second field between those of the first.',
     see: 'Best in full screen. There should be at least three screen pixels per line of a field; a 4K screen has seven.',
   },
+  beam: {
+    signal: 'Light on the screen, one refresh at a time',
+    how: 'Every field is drawn once and then lit up in steps: four on a 240 Hz screen with 60 fields. A place shines at full strength from the moment the beam hits it, and longer the brighter it is, so the light over a whole field is right. Real phosphor flashes far brighter and fades within a millisecond, which a screen cannot do.',
+    see: 'Move your eyes along with something that moves: it stays sharp instead of smearing. A shorter light time makes it sharper, darker and more flickering. An ordinary camera sees dark bands, as with a real tube.',
+  },
   mask: {
     signal: 'Light on the screen',
     how: 'Three beams hit three phosphors through a mask: stripes with a wire grille (as in the Trinitron), slots in most later sets, or dots in early sets and monitors. The mask is fixed to the glass, the picture moves behind it.',
